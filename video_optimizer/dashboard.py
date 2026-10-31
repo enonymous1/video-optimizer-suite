@@ -14,6 +14,13 @@ Run:
     video-dashboard --db state.db --port 5000
     # then open http://localhost:5000  (bind 0.0.0.0 in Docker)
 
+Demo mode (no library needed):
+    video-dashboard --demo
+    # Serves invented sample rows from a throwaway temp DB, with a
+    # "Demo mode" banner on the page. It never reads or writes a
+    # real state.db, so it is safe to run anywhere and is the
+    # source for the README dashboard screenshot.
+
 Routes:
     GET /                 queue table + summary cards, filterable by
                           ?status=pending&candidate=High+Priority&source_kind=camcorder&q=...
@@ -36,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import sqlite3
+import tempfile
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string, request
@@ -52,6 +60,7 @@ table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #ddd;pad
 form{margin:1rem 0}input,select{padding:.3rem}
 </style></head><body>
 <h1>HEVC Pipeline Queue</h1>
+{% if demo %}<p style="background:#fff3cd;border:1px solid #e6c200;border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — sample data, read-only. This is not your library: run without <code>--demo</code> to see your own state DB.</p>{% endif %}
 <div id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
 {{ summary_html|safe }}</div>
 <form method="get">
@@ -155,7 +164,64 @@ def _queue(conn: sqlite3.Connection, status: str, candidate: str,
     return [dict(r) for r in conn.execute(sql, params)]
 
 
-def create_app(db_path: Path) -> Flask:
+# Demo dataset: invented titles under /demo/library, one row per
+# status and source kind, so every filter dropdown has something
+# to select. Sizes are plausible library numbers; nothing here
+# comes from a real library, and the DB it lands in is throwaway.
+DEMO_ROWS: list[tuple] = [
+    ("/demo/library/Sample Film (2021).mkv", "Sample Film (2021).mkv",
+     "pending", "High Priority", "flat", 2.47, "H.264", "1920x1080",
+     1.45, None),
+    ("/demo/library/Sample Series S01E01.mkv", "Sample Series S01E01.mkv",
+     "pending", "Medium", "flat", 1.80, "H.264", "1920x1080", 0.62, None),
+    ("/demo/library/Sample Film (2019).mkv", "Sample Film (2019).mkv",
+     "converted", "High Priority", "flat", 2.10, "HEVC", "1920x1080",
+     1.05, 1.08),
+    ("/demo/library/dvd/VIDEO_TS/Sample Disc.mkv", "Sample Disc.mkv",
+     "verified", "Medium", "dvd", 1.20, "MPEG-2", "720x480", 0.55, 0.58),
+    ("/demo/library/camcorder/Sample Tape 01.m2ts", "Sample Tape 01.m2ts",
+     "failed", "Medium", "camcorder", 3.40, "H.264", "1920x1080",
+     1.70, None),
+    ("/demo/library/Already Small.mkv", "Already Small.mkv",
+     "skipped", "Low", "flat", 0.60, "HEVC", "1920x1080", 0.05, None),
+]
+
+DEMO_ATTEMPTS: list[tuple] = [
+    # (path, finished_at, status, detail)
+    ("/demo/library/Sample Film (2019).mkv", "2026-10-30T12:00:00Z",
+     "converted", "CRF 24, x265, verified"),
+    ("/demo/library/camcorder/Sample Tape 01.m2ts", "2026-10-30T13:00:00Z",
+     "failed", "ffmpeg exited 1: corrupt frame at 00:04:12"),
+]
+
+
+def write_demo_db(db_path: Path) -> Path:
+    """Create a demo state DB at *db_path* and return it.
+
+    Uses the same minimal files/attempts shape the dashboard reads
+    (see tests/test_dashboard.py), so the demo page exercises the
+    real queries, filters, and detail view — just on fake rows.
+    """
+    conn = sqlite3.connect(str(db_path))
+    try:
+        conn.execute("CREATE TABLE files (path TEXT, filename TEXT, status TEXT,"
+                     " candidate TEXT, source_kind TEXT, size_gb REAL,"
+                     " video_codec TEXT, resolution TEXT,"
+                     " estimated_savings_gb REAL, actual_savings_gb REAL)")
+        conn.execute("CREATE TABLE attempts (id INTEGER PRIMARY KEY, path TEXT,"
+                     " finished_at TEXT, status TEXT, detail TEXT)")
+        conn.executemany("INSERT INTO files VALUES (?,?,?,?,?,?,?,?,?,?)",
+                         DEMO_ROWS)
+        conn.executemany(
+            "INSERT INTO attempts (path, finished_at, status, detail)"
+            " VALUES (?,?,?,?)", DEMO_ATTEMPTS)
+        conn.commit()
+    finally:
+        conn.close()
+    return db_path
+
+
+def create_app(db_path: Path, demo: bool = False) -> Flask:
     app = Flask(__name__)
     # Force Jinja autoescaping ON. These templates are string
     # templates (render_template_string), which have no filename, so
@@ -169,6 +235,7 @@ def create_app(db_path: Path) -> Flask:
     # redundant — do not delete it until then.
     app.jinja_env.autoescape = True
     app.config["DB_PATH"] = Path(db_path)
+    app.config["DEMO"] = demo
 
     @app.errorhandler(sqlite3.OperationalError)
     def _db_busy(_exc: Exception) -> tuple[str, int]:
@@ -200,7 +267,8 @@ def create_app(db_path: Path) -> Flask:
                 statuses=statuses, candidates=candidates,
                 source_kinds=source_kinds,
                 status=status, candidate=candidate,
-                source_kind=source_kind, q=q)
+                source_kind=source_kind, q=q,
+                demo=app.config["DEMO"])
         finally:
             conn.close()
 
@@ -253,15 +321,33 @@ def create_app(db_path: Path) -> Flask:
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="HEVC pipeline dashboard.")
-    ap.add_argument("--db", type=Path, default=Path("state.db"))
+    ap.add_argument("--db", type=Path, default=None,
+                    help="state DB to show (default: state.db)")
+    ap.add_argument("--demo", action="store_true",
+                    help="serve invented sample rows from a throwaway"
+                    " temp DB instead of a real state DB; --db is"
+                    " ignored in demo mode")
     ap.add_argument("--host", default="127.0.0.1")
     ap.add_argument("--port", type=int, default=5000)
     args = ap.parse_args()
-    if not args.db.is_file():
-        print(f"NOTE: state DB not found yet: {args.db} "
+    if args.demo:
+        if args.db is not None:
+            print("NOTE: --demo given, ignoring --db.")
+        # The TemporaryDirectory must outlive app.run(), so the
+        # server is started inside the context, not after it.
+        with tempfile.TemporaryDirectory(prefix="hevc-demo-") as td:
+            db_path = write_demo_db(Path(td) / "demo.db")
+            print("Demo mode: sample data only, nothing is read from"
+                  " or written to a real state DB.")
+            app = create_app(db_path, demo=True)
+            app.run(host=args.host, port=args.port)
+        return 0
+    db_path = args.db if args.db is not None else Path("state.db")
+    if not db_path.is_file():
+        print(f"NOTE: state DB not found yet: {db_path} "
               f"(run video-pipeline or video-state import first; "
               f"the dashboard will show empty tables until then.)")
-    app = create_app(args.db)
+    app = create_app(db_path)
     app.run(host=args.host, port=args.port)
     return 0
 

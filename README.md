@@ -164,6 +164,20 @@ cron-friendly):
 video-pipeline --scan-dir /mnt/media --db state.db --encoder x265
 ```
 
+Try the dashboard without a library first:
+
+```bash
+video-dashboard --demo   # then open http://127.0.0.1:5000
+```
+
+Demo mode serves six invented sample rows (one per status and
+source kind) from a throwaway temp DB, with a "Demo mode" banner
+on the page. It never reads or writes a real `state.db`, and it
+is the honest way to click through the dashboard before pointing
+it at your own library — GitHub Pages cannot host the real thing,
+because Pages is static and the dashboard is a Flask app reading
+SQLite with live htmx filters.
+
 Two quickstart traps, stated up front because both have bitten
 real runs:
 

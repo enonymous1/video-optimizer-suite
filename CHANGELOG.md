@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.4.2 — 2026-10-31: dashboard demo mode
+
+- `video-dashboard --demo` serves the real dashboard on six
+  invented sample rows (one per status and source kind: flat,
+  DVD, camcorder) from a throwaway temp DB, with a "Demo mode"
+  banner on the page. It never reads or writes a real
+  `state.db`; `--db` is ignored in demo mode (with a note).
+  This is the working example GitHub Pages cannot be: Pages is
+  static, while the dashboard is a Flask app reading SQLite
+  with live htmx filters. `create_app()` takes a `demo` flag;
+  `write_demo_db()` builds the demo DB (same minimal shape the
+  dashboard tests already used). 5 new dashboard checks cover
+  the banner, the sample rows, the status filter, the detail
+  page, and the banner's absence in non-demo mode.
+
 ## v2.4.1 — 2026-10-31: CI ffmpeg fix
 
 First CI run (2026-10-31) failed on every job with

@@ -40,7 +40,7 @@ except ImportError:
     print("SKIP: Flask not installed (dashboard tests need it).")
     raise SystemExit(0)
 
-from video_optimizer.dashboard import create_app  # noqa: E402
+from video_optimizer.dashboard import DEMO_ROWS, create_app, write_demo_db  # noqa: E402
 
 
 def main() -> int:
@@ -99,6 +99,30 @@ def main() -> int:
         check("unknown file is 404, not a crash",
               client.get("/file", query_string={"path": "/nope.mkv"}
                          ).status_code == 404)
+
+    with tempfile.TemporaryDirectory() as td:
+        demo_db = write_demo_db(Path(td) / "demo.db")
+        demo_app = create_app(demo_db, demo=True)
+        demo_app.testing = True
+        client = demo_app.test_client()
+        body = client.get("/").get_data(as_text=True)
+        check("demo page shows the Demo mode banner",
+              "Demo mode" in body and "not your library" in body)
+        check("demo page shows all sample rows",
+              f"Showing {len(DEMO_ROWS)} of {len(DEMO_ROWS)}" in body
+              and "Sample Film (2021).mkv" in body)
+        check("demo status filter works on sample rows",
+              client.get("/api/queue", query_string={"status": "pending"}
+                         ).get_json().__len__() == 2)
+        check("demo detail page serves a sample file",
+              client.get("/file", query_string={
+                  "path": "/demo/library/Sample Film (2019).mkv"}
+              ).status_code == 200)
+        plain_app = create_app(demo_db)
+        plain_app.testing = True
+        check("non-demo page has no Demo mode banner",
+              "Demo mode" not in
+              plain_app.test_client().get("/").get_data(as_text=True))
 
     print(f"\n{len(failures)} failure(s)" if failures else "\nAll dashboard checks passed.")
     return 1 if failures else 0
