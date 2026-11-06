@@ -1,0 +1,49 @@
+name: Pages (frozen demo)
+
+# Renders the demo dashboard to static files and deploys them to
+# GitHub Pages on every push to main. The live dashboard cannot
+# run on Pages (Flask + SQLite + htmx), so the frozen snapshot
+# is the public demo: video_optimizer/freeze.py renders the real
+# templates and demo data, rewrites the links/forms for static
+# hosting, and fails loudly if any page does not render.
+#
+# One-time setup, by hand: repo Settings -> Pages -> Build and
+# deployment -> Source: GitHub Actions. Until that is set, the
+# deploy step fails while the freeze step still runs as a check.
+# Pull requests do not deploy; the freeze itself is covered on
+# every push/PR by tests/test_freeze.py in the CI workflow.
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  freeze-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install the package
+        # Brings in Flask, which the freeze renders through.
+        run: python -m pip install -e .
+      - name: Freeze the demo dashboard
+        run: python -m video_optimizer.freeze --out-dir frozen
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: frozen
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

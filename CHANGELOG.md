@@ -1,5 +1,27 @@
 # Changelog
 
+## v2.4.4 — 2026-11-06: frozen demo on GitHub Pages
+
+- `video_optimizer/freeze.py` (`python -m video_optimizer.freeze`)
+  renders the demo dashboard to 14 static files via Flask's test
+  client — queue, one page per status, one detail page per demo
+  row, plus `api/queue.json` and `api/summary.json` — and rewrites
+  them for static hosting: the filter form becomes links to the
+  frozen status pages with a dated "Static snapshot" note, detail
+  and JSON links point at frozen files, and the htmx script and
+  polling attributes are removed (the summary is already rendered;
+  polling would 404 on Pages). The theme picker is kept — it is
+  pure client-side, so dark mode still works on Pages. Any render
+  that does not return 200 fails loudly, and the output directory
+  is rebuilt from scratch every run.
+- `.github/workflows/pages.yml` freezes and deploys on every push
+  to main (plus manual dispatch) at
+  https://enonymous1.github.io/video-optimizer-suite/ — one-time
+  setup, by hand: Settings → Pages → Source: GitHub Actions.
+  13 new checks in `tests/test_freeze.py` cover the files, the
+  rewrites, the JSON, and byte-identical re-freezes; the freeze
+  is therefore also covered on PRs by the CI workflow.
+
 ## v2.4.3 — 2026-11-06: theme-aware dashboard
 
 - Both dashboard pages are theme-aware, using the same scheme

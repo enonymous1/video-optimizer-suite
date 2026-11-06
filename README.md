@@ -186,6 +186,15 @@ before first paint, so a saved dark theme never flashes white.
 With JavaScript disabled the picker does nothing and the OS
 preference still applies.
 
+A frozen snapshot of this demo is published on every push to
+main at <https://enonymous1.github.io/video-optimizer-suite/>
+(`.github/workflows/pages.yml` renders it with
+`python -m video_optimizer.freeze`). It is static — filters
+link to frozen status pages, search and live refresh need the
+local dashboard — and the theme picker still works there,
+because it is pure client-side. One-time setup: repo
+Settings → Pages → Source: GitHub Actions.
+
 Two quickstart traps, stated up front because both have bitten
 real runs:
 
@@ -236,6 +245,7 @@ python tests/test_dvd_ingest.py
 python tests/test_camcorder_ingest.py
 python tests/test_swap_originals.py
 python tests/test_dashboard.py   # skips without Flask
+python tests/test_freeze.py      # skips without Flask
 ```
 
 The suites use synthetic files and CPU x265 only. NVENC/QSV are
