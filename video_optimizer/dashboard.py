@@ -9,6 +9,14 @@ only for one thing -- polling the summary/queue fragments -- and it
 is loaded from CDN with a plain-refresh fallback, so the page still
 works with JavaScript disabled (the whole page is server-rendered).
 
+Theme: both pages are theme-aware with the same scheme as the
+208-scan / gas-auditor dashboards — CSS variables, OS default via
+prefers-color-scheme, a Theme picker (Auto / Light / Dark) in the
+header, choice persisted per browser in localStorage under
+'hevc-theme', and a pre-paint script so the saved theme applies
+before first paint (no white flash). With JavaScript disabled the
+picker does nothing and the OS preference still applies via CSS.
+
 Run:
     pip install flask
     video-dashboard --db state.db --port 5000
@@ -48,19 +56,64 @@ from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string, request
 
+# Theme plumbing, shared by both pages. Tokens are light by
+# default; the media query supplies dark when the OS asks for it
+# and no explicit choice is stored; the [data-theme] rules come
+# last so a stored Light/Dark choice beats the OS. color-scheme
+# makes native controls (scrollbars, inputs) follow the theme.
+THEME_CSS = """<style>
+:root{color-scheme:light;--bg:#ffffff;--fg:#111111;--muted:#555555;--border:#dddddd;--card:#ffffff;--input-bg:#ffffff;--link:#0b5fff;--pre-bg:#f4f4f4;--banner-bg:#fff3cd;--banner-border:#e6c200}
+@media (prefers-color-scheme: dark){:root{color-scheme:dark;--bg:#16181d;--fg:#e8e8e8;--muted:#a9a9a9;--border:#3a3d44;--card:#1e2126;--input-bg:#23262b;--link:#7aa5ff;--pre-bg:#23262b;--banner-bg:#3a2f00;--banner-border:#8a7500}}
+[data-theme="light"]{color-scheme:light;--bg:#ffffff;--fg:#111111;--muted:#555555;--border:#dddddd;--card:#ffffff;--input-bg:#ffffff;--link:#0b5fff;--pre-bg:#f4f4f4;--banner-bg:#fff3cd;--banner-border:#e6c200}
+[data-theme="dark"]{color-scheme:dark;--bg:#16181d;--fg:#e8e8e8;--muted:#a9a9a9;--border:#3a3d44;--card:#1e2126;--input-bg:#23262b;--link:#7aa5ff;--pre-bg:#23262b;--banner-bg:#3a2f00;--banner-border:#8a7500}
+body{background:var(--bg);color:var(--fg)}
+a{color:var(--link)}
+input,select,button{background:var(--input-bg);color:var(--fg);border:1px solid var(--border)}
+</style>"""
+
+# Pre-paint: runs in <head> before anything renders, so a saved
+# dark choice never flashes white first. Deliberately tiny — it
+# only touches documentElement; the picker itself is synced by
+# THEME_PICKER_SCRIPT at the end of <body>.
+THEME_INIT_SCRIPT = """<script>
+try{var _t=localStorage.getItem('hevc-theme')||'auto';
+if(_t==='light'||_t==='dark'){document.documentElement.setAttribute('data-theme',_t);}}catch(e){}
+</script>"""
+
+THEME_PICKER_HTML = """<span><label for="theme-picker">Theme</label>
+<select id="theme-picker" aria-label="Color theme">
+<option value="auto">Auto</option><option value="light">Light</option>
+<option value="dark">Dark</option></select></span>"""
+
+# Wires the picker and syncs its value on load (the head script
+# cannot — the <select> does not exist yet when it runs).
+THEME_PICKER_SCRIPT = """<script>
+(function(){var KEY='hevc-theme';
+function apply(v){var r=document.documentElement;
+if(v==='light'||v==='dark'){r.setAttribute('data-theme',v);}
+else{r.removeAttribute('data-theme');}
+var s=document.getElementById('theme-picker');if(s){s.value=v||'auto';}}
+var sel=document.getElementById('theme-picker');
+if(sel){sel.addEventListener('change',function(){var v=sel.value;
+try{localStorage.setItem(KEY,v);}catch(e){}apply(v);});}
+try{apply(localStorage.getItem(KEY)||'auto');}catch(e){apply('auto');}
+})();
+</script>"""
+
 BASE_TEMPLATE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>HEVC Pipeline Queue</title>
 <script src="https://unpkg.com/htmx.org@1.9.12"></script>
+""" + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>
 body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}
-table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid #ddd;padding:.4rem;text-align:left}
-.cards{display:flex;gap:1rem;flex-wrap:wrap}.card{border:1px solid #ddd;border-radius:8px;padding:.8rem 1rem}
+table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid var(--border);padding:.4rem;text-align:left}
+.cards{display:flex;gap:1rem;flex-wrap:wrap}.card{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:.8rem 1rem}
 form{margin:1rem 0}input,select{padding:.3rem}
 </style></head><body>
-<h1>HEVC Pipeline Queue</h1>
-{% if demo %}<p style="background:#fff3cd;border:1px solid #e6c200;border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — sample data, read-only. This is not your library: run without <code>--demo</code> to see your own state DB.</p>{% endif %}
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">HEVC Pipeline Queue</h1>""" + THEME_PICKER_HTML + """</div>
+{% if demo %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — sample data, read-only. This is not your library: run without <code>--demo</code> to see your own state DB.</p>{% endif %}
 <div id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
 {{ summary_html|safe }}</div>
 <form method="get">
@@ -84,6 +137,7 @@ form{margin:1rem 0}input,select{padding:.3rem}
 <td>{{ '%.2f'|format(r.estimated_savings_gb or 0) }} GB</td>
 <td>{{ ('%.2f GB'|format(r.actual_savings_gb)) if r.actual_savings_gb is not none else '—' }}</td>
 </tr>{% endfor %}</table>
+""" + THEME_PICKER_SCRIPT + """
 </body></html>
 """
 
@@ -97,10 +151,12 @@ SUMMARY_TEMPLATE = """
 
 DETAIL_TEMPLATE = """
 <!doctype html><html><head><meta charset="utf-8"><title>File detail</title>
-<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}pre{background:#f4f4f4;padding:1rem;overflow:auto}</style>
-</head><body><p><a href="/">← Queue</a></p><h1>{{ row.filename or row.path }}</h1>
+""" + THEME_INIT_SCRIPT + THEME_CSS + """
+<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto}</style>
+</head><body><div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/">← Queue</a></p>""" + THEME_PICKER_HTML + """</div><h1>{{ row.filename or row.path }}</h1>
 <pre>{{ row|tojson(indent=2) }}</pre><h2>Attempts</h2><ul>
 {% for a in attempts %}<li>{{ a.finished_at }} — <b>{{ a.status }}</b> {{ a.detail or '' }}</li>{% else %}<li>No attempts yet.</li>{% endfor %}</ul>
+""" + THEME_PICKER_SCRIPT + """
 </body></html>
 """
 

@@ -1,5 +1,22 @@
 # Changelog
 
+## v2.4.3 — 2026-11-06: theme-aware dashboard
+
+- Both dashboard pages are theme-aware, using the same scheme
+  as the 208-scan / gas-auditor dashboards: CSS variables,
+  OS default via `prefers-color-scheme`, a Theme picker
+  (Auto / Light / Dark) in the header, the choice persisted
+  per browser in localStorage under `hevc-theme`, and a
+  pre-paint script so a saved dark theme never flashes white.
+  `color-scheme` is set per theme so native controls follow,
+  and the demo banner, cards, inputs, and detail `<pre>` all
+  use theme tokens. With JavaScript disabled the picker does
+  nothing and the OS preference still applies via CSS. 5 new
+  dashboard checks cover the picker, the OS/stored-precedence
+  rules, the pre-paint script, the detail page, and that no
+  template placeholder text leaks into the page. Both inline
+  scripts pass `node --check`.
+
 ## v2.4.2 — 2026-10-31: dashboard demo mode
 
 - `video-dashboard --demo` serves the real dashboard on six

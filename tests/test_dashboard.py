@@ -123,6 +123,27 @@ def main() -> int:
         check("non-demo page has no Demo mode banner",
               "Demo mode" not in
               plain_app.test_client().get("/").get_data(as_text=True))
+        # Theme (v2.4.3): picker + OS default + stored preference.
+        check("queue page has Auto/Light/Dark theme picker",
+              'id="theme-picker"' in body
+              and all(f'value="{v}"' in body
+                      for v in ("auto", "light", "dark")))
+        check("theme CSS follows OS by default, stored choice wins",
+              "prefers-color-scheme" in body
+              and '[data-theme="dark"]' in body
+              and "color-scheme" in body)
+        check("theme preference is read from localStorage pre-paint",
+              "hevc-theme" in body
+              and "document.documentElement.setAttribute('data-theme'"
+              in body)
+        check("detail page has the theme picker too",
+              'id="theme-picker"' in
+              client.get("/file", query_string={
+                  "path": "/demo/library/Sample Film (2019).mkv"}
+              ).get_data(as_text=True))
+        check("no template placeholder text leaks into the page",
+              "THEME_PICKER_HTML" not in body
+              and "THEME_PICKER_SCRIPT" not in body)
 
     print(f"\n{len(failures)} failure(s)" if failures else "\nAll dashboard checks passed.")
     return 1 if failures else 0

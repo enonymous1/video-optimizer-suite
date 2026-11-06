@@ -178,6 +178,14 @@ it at your own library — GitHub Pages cannot host the real thing,
 because Pages is static and the dashboard is a Flask app reading
 SQLite with live htmx filters.
 
+The dashboard is theme-aware: it follows your OS light/dark
+setting by default, and the Theme picker in the header
+(Auto / Light / Dark) overrides it — the choice is saved in
+your browser (localStorage, key `hevc-theme`) and applied
+before first paint, so a saved dark theme never flashes white.
+With JavaScript disabled the picker does nothing and the OS
+preference still applies.
+
 Two quickstart traps, stated up front because both have bitten
 real runs:
 
