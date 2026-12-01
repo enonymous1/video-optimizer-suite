@@ -46,6 +46,7 @@ jobs:
         run: |
           python tests/test_smoke.py
           python tests/test_scan_files.py
+          python tests/test_stills_smart.py
           python tests/test_dvd_ingest.py
           python tests/test_camcorder_ingest.py
           python tests/test_swap_originals.py

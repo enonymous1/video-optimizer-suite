@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.6.0 — 2026-12-01: smart stills (scene / dedup selection)
+
+- `video-stills` gains `--smart` and `--dedup`: difference-based
+  still selection instead of evenly spaced near-duplicates.
+  `--smart` keeps scene changes (ffmpeg `select='gt(scene,…)'`,
+  `--scene-threshold`, default 0.4); `--dedup` keeps only frames
+  ffmpeg's `mpdecimate` did not drop as near-duplicates. Both are
+  thinned by `--min-gap` (default 5s between kept stills) and
+  capped by `--max-stills` (default 12, extra changes thinned
+  evenly, first and last kept). A fully static video falls back
+  to a single midpoint still under `--smart` (mpdecimate keeps
+  frame 0 under `--dedup`) instead of twelve copies of the same
+  frame. Works in `single`, `batch`, and `compare` — compare
+  detects scenes on the original only, so both sides share the
+  same timestamps. Detection decodes the video once, downscaled
+  to 320px, so it costs roughly one extra playback-speed pass.
+- The smart-only knobs error instead of being silently ignored:
+  `--scene-threshold` / `--max-stills` / `--min-gap` without
+  `--smart` / `--dedup`, `--smart` combined with `--count` /
+  `--interval` / `--timestamps` / `--percents`, and out-of-range
+  values all fail with a clear message.
+- New `tests/test_stills_smart.py` (23 checks, synthetic
+  black/white/red scene cuts + a static video): one still per
+  scene for both modes, static fallbacks, cap and min-gap
+  thinning, all validation errors, a real `--smart` extract
+  (3 stills + manifest), and a `--smart` compare dry-run; CI
+  runs it.
+
 ## v2.5.0 — 2026-12-01: single-file and batch scans
 
 - `video-scan` no longer requires a whole directory. `--file <path>`

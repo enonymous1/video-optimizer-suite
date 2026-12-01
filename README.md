@@ -237,7 +237,7 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 | `video_optimizer/crf_test.py` | CRF ladder on a short clip — reference clip + encodes at each CRF + size/bitrate table + rough full-file projection + stills compare per CRF. Projections are scene-dependent: order of magnitude only. |
 | `video_optimizer/dvd_ingest.py` | DVD ingest — VIDEO_TS discovery, VTS grouping, IFO headers, one report row per title set, menu preview frames. `--replace` is refused for DVD jobs (the original is a directory). |
 | `video_optimizer/camcorder_ingest.py` | Camcorder ingest — `.mod` / `.tod` / `.m2t` plus camcorder formats the scanner misses, with metadata sidecars and field-order deinterlace. HandBrakeCLI is not used. |
-| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_dashboard.py` (skips when Flask is missing). |
+| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_stills_smart.py` (smart / dedup stills), `test_dashboard.py` (skips when Flask is missing). |
 | `pyproject.toml` | Packaging: setuptools build, `video_optimizer` package, and the console-script entry points (`video-scan`, `hevc-convert`, …). |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Container build and example compose setup. |
 | `CHANGELOG.md` | Version history. |
@@ -248,6 +248,7 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 python -m compileall -q . tests
 python tests/test_smoke.py
 python tests/test_scan_files.py
+python tests/test_stills_smart.py
 python tests/test_dvd_ingest.py
 python tests/test_camcorder_ingest.py
 python tests/test_swap_originals.py
@@ -258,7 +259,7 @@ python tests/test_freeze.py      # skips without Flask
 The suites use synthetic files and CPU x265 only. NVENC/QSV are
 preflight-checked, not encode-tested, because the test box has no
 GPU — hardware encodes are a post-push, on-hardware gate. CI
-(`.github/workflows/ci.yml`) runs compile + all six suites on
+(`.github/workflows/ci.yml`) runs compile + all seven suites on
 Ubuntu/Windows, Python 3.10–3.12, after `pip install -e .`.
 
 ### Adding a feature without copying probe helpers
@@ -447,6 +448,10 @@ size alone does not prove miniature detail survived:
 crf-test --input "Movie.mkv" --out-dir crf-test-movie
 # Full-file original-vs-converted stills compare
 video-stills compare --original "Movie.mkv" --converted "converted/Movie.hevc.mkv" --out-dir stills/movie-full --count 12
+# Difference-based stills: one per scene, not twelve near-identical
+# frames of a stationary stretch (works in single, batch, compare)
+video-stills single --input "Movie.mkv" --out-dir stills/movie-smart --smart
+video-stills single --input "Movie.mkv" --out-dir stills/movie-dedup --dedup --max-stills 8 --min-gap 2
 ```
 
 Pick the clip with miniature detail, texture, and movement —
@@ -454,6 +459,19 @@ not a title card, black fade, or talking head, or every CRF
 looks identical and the projection lies. Use `--seek accurate`
 (the default) for quality verdicts; `--seek fast` seeks to
 keyframes and can be seconds off, differently per file.
+
+**Smart stills:** `--smart` keeps scene changes (ffmpeg scene
+detection, `--scene-threshold` 0–1, default 0.4 — lower keeps
+more cuts); `--dedup` keeps only frames `mpdecimate` did not
+drop as near-duplicates. Both thin by `--min-gap` (default 5s —
+a genuine cut sooner than that after the previous kept still
+is dropped, so lower it for fast-cut video) and cap at
+`--max-stills` (default 12). A fully static video falls back
+to one midpoint still under `--smart`, instead of twelve copies
+of the same frame. Detection decodes the video once, downscaled
+to 320px — roughly one extra playback-speed pass, the honest
+price of not sampling blind. In `compare`, scenes are detected
+on the original only, so both sides share timestamps.
 
 ### Swapping already-converted files
 

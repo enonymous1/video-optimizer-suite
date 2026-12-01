@@ -83,6 +83,19 @@ the evidence.
 
 Dependencies: ffmpeg + ffprobe on PATH. Python 3.10+, stdlib only
 (optional tqdm for a progress bar).
+
+Smart selection (--smart / --dedup) is the difference-based mode:
+instead of evenly spaced stills, it keeps only frames that differ
+from what came before, so a near-stationary stretch yields one
+still instead of a dozen near-identical ones. --smart keeps scene
+changes (ffmpeg `select='gt(scene,…)'`); --dedup keeps frames
+ffmpeg's `mpdecimate` did not drop as near-duplicates. Both are
+thinned by --min-gap (default 5s) and capped by --max-stills
+(default 12), and both fall back to a single midpoint still when
+nothing changes (a fully static video has one thing to show).
+Detection decodes the whole video once, downscaled to 320px wide,
+so it costs roughly one extra playback-speed pass — slower than
+--count, and the honest price of not sampling blind.
 """
 from __future__ import annotations
 
@@ -181,19 +194,182 @@ def probe_video(path: Path) -> dict:
 
 
 # ---------------------------------------------------------------------------
+# Smart / difference-based timestamp resolution
+# ---------------------------------------------------------------------------
+_SHOWINFO_RE = re.compile(r"pts_time:([0-9]+(?:\.[0-9]+)?)")
+
+# Defaults for --smart / --dedup. Kept as constants (not argparse
+# defaults) so the resolver can tell "user passed this" from "left
+# at the default": the smart-only knobs must error when used with
+# a uniform mode, instead of being silently ignored.
+DEFAULT_SCENE_THRESHOLD = 0.4
+DEFAULT_MAX_STILLS = 12
+DEFAULT_MIN_GAP_S = 5.0
+
+
+def _smart_params(args: argparse.Namespace) -> tuple[float, int, float]:
+    """Validate and fill in the --smart / --dedup knobs.
+
+    Returns (scene_threshold, max_stills, min_gap). Raises
+    ValueError on an out-of-range value. Missing attributes (an
+    args object built before these flags existed) read as unset.
+    """
+    threshold = getattr(args, "scene_threshold", None)
+    if threshold is None:
+        threshold = DEFAULT_SCENE_THRESHOLD
+    if not 0 < threshold <= 1:
+        raise ValueError(f"--scene-threshold must be in (0, 1], got {threshold}")
+    max_stills = getattr(args, "max_stills", None)
+    if max_stills is None:
+        max_stills = DEFAULT_MAX_STILLS
+    if max_stills <= 0:
+        raise ValueError(f"--max-stills must be > 0, got {max_stills}")
+    min_gap = getattr(args, "min_gap", None)
+    if min_gap is None:
+        min_gap = DEFAULT_MIN_GAP_S
+    if min_gap < 0:
+        raise ValueError(f"--min-gap must be >= 0, got {min_gap}")
+    return threshold, max_stills, min_gap
+
+
+def _detect_change_times(video: Path, mode: str,
+                         threshold: float) -> list[float]:
+    """Raw change timestamps for *video* via one ffmpeg pass.
+
+    mode "smart": `select='gt(scene,<threshold>)'` — a new scene
+    starts when the frame differs from the previous one by more
+    than the threshold. mode "dedup": `mpdecimate` — drops frames
+    that are near-duplicates of the previous kept frame. Both run
+    downscaled to 320px wide (scene/difference scoring does not
+    need full resolution) with showinfo, and the pts_time values
+    of the surviving frames are the change timestamps.
+    Raises RuntimeError if ffmpeg fails.
+    """
+    if mode == "smart":
+        filt = f"scale=320:-2,select='gt(scene,{threshold})',showinfo"
+    else:  # dedup
+        filt = "scale=320:-2,mpdecimate,showinfo"
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "info",
+           "-i", str(video), "-vf", filt, "-f", "null", "-"]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              timeout=900, check=False)
+    except FileNotFoundError:
+        raise RuntimeError("ffmpeg not found on PATH")
+    except subprocess.TimeoutExpired:
+        raise RuntimeError(f"{mode} detection timed out for {video}")
+    if proc.returncode != 0:
+        raise RuntimeError(f"{mode} detection failed for {video}: "
+                           f"{(proc.stderr or '').strip()[-200:]}")
+    times = [float(m.group(1)) for m in _SHOWINFO_RE.finditer(proc.stderr or "")]
+    return sorted(set(times))
+
+
+def _thin_change_times(raw: list[float], start: float, end: float,
+                       min_gap: float, max_stills: int) -> list[float]:
+    """Clip, de-cluster, and cap raw change timestamps.
+
+    - Clip to [start, end].
+    - Prepend the opening frame when the first change is more than
+      min_gap after the start (scene detection never fires at t=0,
+      but the opening shot is still a distinct still; mpdecimate
+      already keeps t=0, so this is a no-op for --dedup).
+    - Greedy min-gap: keep a change only if it is at least min_gap
+      after the last kept one — this is what stops a shaky or
+      fast-cut stretch from producing a still every second.
+    - Cap: if more changes survive than max_stills, keep max_stills
+      evenly spaced across them (first and last always kept).
+    Returns sorted, deduplicated timestamps.
+    """
+    clipped = [t for t in raw if start <= t <= end]
+    # >=, not >: a change exactly min_gap after the start means the
+    # opening shot lasted a full gap, so it earns its own still.
+    if clipped and clipped[0] - start >= min_gap:
+        clipped.insert(0, start)
+    kept: list[float] = []
+    for t in clipped:
+        if not kept or t - kept[-1] >= min_gap:
+            kept.append(t)
+    if len(kept) > max_stills:
+        if max_stills == 1:
+            kept = [kept[len(kept) // 2]]
+        else:
+            idx = {round(i * (len(kept) - 1) / (max_stills - 1))
+                   for i in range(max_stills)}
+            kept = [kept[i] for i in sorted(idx)]
+    return sorted({round(t, 3) for t in kept})
+
+
+def resolve_change_timestamps(video: Path, duration: float,
+                              args: argparse.Namespace) -> list[float]:
+    """Smart/dedup timestamps for *video*: detect, thin, fall back.
+
+    The fallback matters: a fully static video has no scene changes
+    and mpdecimate keeps only its first frame, so without it the
+    run would extract nothing. One midpoint still is the honest
+    answer for a video with nothing to distinguish — not twelve
+    copies of the same frame.
+    """
+    mode = "smart" if getattr(args, "smart", False) else "dedup"
+    threshold, max_stills, min_gap = _smart_params(args)
+    start = getattr(args, "start", 0.0) or 0.0
+    end = getattr(args, "end", None)
+    if end is None:
+        end = duration
+    elif end < 0:
+        end = duration + end
+    start = max(0.0, min(start, duration))
+    end = max(0.0, min(end, duration))
+    if start >= end:
+        raise ValueError(f"--start {start}s must be before --end {end}s "
+                         f"(duration {duration:.1f}s)")
+    raw = _detect_change_times(video, mode, threshold)
+    kept = _thin_change_times(raw, start, end, min_gap, max_stills)
+    if not kept:
+        mid = round((start + end) / 2, 3)
+        print(f"[{mode}] no changes found in "
+              f"[{start:.0f}s, {end:.0f}s] — one still at the midpoint "
+              f"({mid:.1f}s) instead of duplicates", file=sys.stderr)
+        return [mid]
+    print(f"[{mode}] {len(raw)} change point(s) -> {len(kept)} still(s) "
+          f"(min-gap {min_gap:g}s, cap {max_stills})")
+    return kept
+
+
+# ---------------------------------------------------------------------------
 # Timestamp resolution
 # ---------------------------------------------------------------------------
-def resolve_timestamps(duration: float, args: argparse.Namespace) -> list[float]:
+def resolve_timestamps(duration: float, args: argparse.Namespace,
+                       video: Path | None = None) -> list[float]:
     """Return sorted, deduplicated timestamps inside [--start, --end].
 
-    Exactly one of --count / --interval / --timestamps / --percents
-    may be given; with none given, --count 12 is the default.
+    Exactly one of --count / --interval / --timestamps / --percents /
+    --smart / --dedup may be given; with none given, --count 12 is
+    the default. --smart / --dedup need *video* (detection decodes
+    it) and are resolved by resolve_change_timestamps; the uniform
+    modes need no video at all.
     """
+    smart = bool(getattr(args, "smart", False))
+    dedup = bool(getattr(args, "dedup", False))
     given = [args.count is not None, args.interval is not None,
-             args.timestamps is not None, args.percents is not None]
+             args.timestamps is not None, args.percents is not None,
+             smart, dedup]
     if sum(given) > 1:
         raise ValueError("pass exactly one of --count, --interval, "
-                         "--timestamps, --percents")
+                         "--timestamps, --percents, --smart, --dedup")
+    # Smart-only knobs supplied with a uniform mode are a user
+    # mistake, not a setting to ignore: --scene-threshold 0.2 with
+    # --count 12 would otherwise silently do nothing.
+    if not (smart or dedup):
+        for name in ("scene_threshold", "max_stills", "min_gap"):
+            if getattr(args, name, None) is not None:
+                raise ValueError(f"--{name.replace('_', '-')} needs "
+                                 "--smart or --dedup")
+    if smart or dedup:
+        if video is None:
+            raise ValueError("--smart/--dedup need a video file to analyse")
+        return resolve_change_timestamps(video, duration, args)
     start = args.start or 0.0
     end = args.end if args.end is not None else duration
     if end < 0:  # e.g. --end -10 = 10s before the end
@@ -291,8 +467,8 @@ def extract_for_video(video: Path, out_dir: Path, args: argparse.Namespace,
         print(f"ERROR: {exc}", file=sys.stderr)
         return 0, 1
     try:
-        times = resolve_timestamps(info["duration_s"], args)
-    except ValueError as exc:
+        times = resolve_timestamps(info["duration_s"], args, video=video)
+    except (ValueError, RuntimeError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 0, 1
     if args.dry_run:
@@ -401,6 +577,28 @@ def add_timing_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--end", type=parse_time, default=None,
                    help="Clip end; negative = seconds before the end "
                         "(parse with = : --end=-10)")
+    p.add_argument("--smart", action="store_true",
+                   help="Keep scene changes only (ffmpeg scene detection): "
+                        "one still per distinct scene instead of evenly "
+                        "spaced near-duplicates. See --scene-threshold, "
+                        "--max-stills, --min-gap.")
+    p.add_argument("--dedup", action="store_true",
+                   help="Keep frames that differ only (ffmpeg mpdecimate): "
+                        "drops near-duplicate frames, so a stationary "
+                        "stretch yields one still. Same --max-stills / "
+                        "--min-gap thinning as --smart.")
+    p.add_argument("--scene-threshold", type=float, default=None,
+                   help="--smart cut sensitivity, (0, 1] (default 0.4). "
+                        "Lower = more cuts kept; higher = only hard cuts.")
+    p.add_argument("--max-stills", type=int, default=None,
+                   help="Cap for --smart / --dedup (default 12). "
+                        "Extra changes are thinned evenly, first and "
+                        "last kept.")
+    p.add_argument("--min-gap", type=float, default=None,
+                   help="Minimum seconds between kept stills for "
+                        "--smart / --dedup (default 5). A genuine cut "
+                        "sooner than this after the previous kept still "
+                        "is dropped — lower it for fast-cut video.")
     p.add_argument("--seek", choices=["accurate", "fast"], default="accurate",
                    help="accurate (default, exact frame) or fast (keyframe)")
 
@@ -559,8 +757,12 @@ def main(argv: list[str] | None = None) -> int:
         if args.end is None or args.end > shorter:
             args.end = shorter
         try:
-            times = resolve_timestamps(orig_info["duration_s"], args)
-        except ValueError as exc:
+            # Scenes are detected on the ORIGINAL only: the converted
+            # file must be sampled at the same moments, or the
+            # side-by-side would compare different scenes.
+            times = resolve_timestamps(orig_info["duration_s"], args,
+                                       video=args.original)
+        except (ValueError, RuntimeError) as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             return 2
         finally:
@@ -573,8 +775,13 @@ def main(argv: list[str] | None = None) -> int:
         # per-video args copy that pins the resolved timestamps.
         # Simplest correct route: extract each side into its folder
         # with --timestamps set to the resolved list.
+        # Clear the smart/dedup flags too: the timestamps are already
+        # decided, and re-running detection per side would give the
+        # converted file its own (different) timestamps.
         args.timestamps = times
         args.count = args.interval = args.percents = None
+        args.smart = args.dedup = False
+        args.scene_threshold = args.max_stills = args.min_gap = None
         stem = sanitize_stem(args.original.stem)
         orig_dir = args.out_dir / "original"
         conv_dir = args.out_dir / "converted"
