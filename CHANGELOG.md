@@ -1,5 +1,45 @@
 # Changelog
 
+## v2.7.0 — 2026-12-01: safe dashboard runs + refreshed frozen demo
+
+- The local dashboard can now start the safe scripts from a
+  **Safe runs** page (`/runs`, linked from the queue page):
+  `video-scan` (whole directory, single file(s), or
+  `--files-from` batch), `video-stills` (single / batch /
+  compare, `--smart` / `--dedup` / `--count` / `--interval`),
+  and a convert **dry-run only** (`hevc-convert --dry-run`,
+  which lists what would convert and touches nothing). A real
+  encode, a swap, and a replace stay CLI-only — there is no
+  button for them, on purpose.
+- Three guards, all enforced before any subprocess exists: runs
+  are disabled in `--demo` mode (403), the request must come
+  from loopback (127.0.0.1 / ::1 / localhost — a LAN browser
+  gets 403, not a run), and only an allowlist of flags is
+  accepted, with `--replace` / `--yes` / `--purge-backup` /
+  `--remove-converted` / `--no-skip-done` / `--overwrite` as a
+  second blocklist gate. Paths are passed as argv, never through
+  a shell; missing files, flag-like paths, and out-of-range
+  values are a 400 with no run recorded. Every run shows its
+  exact command, status, exit code, and captured output on
+  `/runs` and at `GET /api/runs[/<id>]`; a browser form POST
+  redirects there, an API caller gets the run record as JSON.
+- The frozen Pages demo now reflects the current tool instead
+  of only the queue: the queue page carries feature cards for
+  the v2.5.0 single-file/batch scan and the v2.6.0 smart stills
+  (kept verbatim on Pages, they are plain text), the runs card
+  links to a new frozen `runs.html`, and `runs.html` is a static
+  preview of the Safe runs page — headings and field labels
+  kept, every form stripped with a note that runs need the
+  local dashboard. Freeze output is now 15 files. The dashboard
+  itself is unchanged in kind: the queue view is still read-only
+  for the library, and the dashboard still has no auth — bind
+  loopback, as before.
+- New `tests/test_dashboard_runs.py` (19 checks): a dashboard
+  scan and a smart stills run that really run, a convert dry-run,
+  400s that record no run, demo-mode 403, LAN-address 403,
+  form-POST redirect, and the exact-argv run record. CI now runs
+  `test_dashboard_runs.py` and `test_freeze.py` too (nine suites).
+
 ## v2.6.0 — 2026-12-01: smart stills (scene / dedup selection)
 
 - `video-stills` gains `--smart` and `--dedup`: difference-based

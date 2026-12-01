@@ -46,7 +46,7 @@ def main() -> int:
             ["index.html"]
             + [f"status-{s}.html" for s in statuses]
             + [f"file/{_slug(r[1])}.html" for r in DEMO_ROWS]
-            + ["api/queue.json", "api/summary.json"]
+            + ["runs.html", "api/queue.json", "api/summary.json"]
         )
         check("freeze writes every expected file",
               sorted(p.name for p in first) == sorted(Path(e).name for e in expected)
@@ -72,6 +72,23 @@ def main() -> int:
               and 'href="api/queue.json"' in index)
         check("frozen queue links to the frozen status pages",
               all(f'href="status-{s}.html"' in index for s in statuses))
+        check("frozen queue shows the v2.5/v2.6 feature cards",
+              "video-scan --file" in index and "--files-from" in index
+              and "video-stills --smart" in index and "--dedup" in index)
+        check("frozen queue links the runs card to runs.html",
+              'href="runs.html"' in index and 'href="/runs"' not in index)
+
+        runs = (out / "runs.html").read_text(encoding="utf-8")
+        check("frozen runs page keeps the run headings",
+              "Safe runs" in runs and "Scan" in runs and "Stills" in runs
+              and "Convert preview" in runs)
+        check("frozen runs page has no live run forms left",
+              "<form" not in runs and "/api/run" not in runs)
+        check("frozen runs page says runs need the local dashboard",
+              "needs the local dashboard" in runs
+              and "loopback-only" in runs)
+        check("frozen runs page links back to the frozen queue",
+              'href="index.html"' in runs and 'href="/"' not in runs)
 
         pending = (out / "status-pending.html").read_text(encoding="utf-8")
         check("frozen pending page shows only the pending rows",

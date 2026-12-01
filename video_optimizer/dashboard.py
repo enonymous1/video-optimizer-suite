@@ -35,23 +35,52 @@ Routes:
     GET /api/summary      JSON summary (also the HTMX poll target)
     GET /api/queue        JSON queue rows (same filters as /)
     GET /file?path=...    one file's detail + attempt history
+    GET /runs             run history (safe actions only, see below)
+    POST /api/run/scan    run video-scan (single/batch/dir) in background
+    POST /api/run/convert-dry-run
+                          run hevc-convert --dry-run in background
+    POST /api/run/stills  run video-stills (single/batch/compare) in bg
+    GET /api/runs[/<id>]  run status + captured output (JSON)
 
-No actions are exposed: this dashboard is read-only by design. A web
-"delete originals" or "re-run encode" button on a headless server is
-how libraries get lost. Conversions are started from the CLI / cron,
-where --replace and --yes are explicit decisions, not clicks.
+Safe actions (v2.7.0): the queue view stays read-only for the
+library itself, but the dashboard can now START the three safe
+scripts — scan, stills, and a convert dry-run — from a form, so
+the CLI is not the only way in. What it can never do from a
+click: a real encode, a swap, or a replace. Real converts stay
+CLI / cron, where --replace and --yes are explicit decisions,
+not clicks. Every run is a background subprocess whose command
+and captured output are shown on /runs, so a click leaves the
+same audit trail as a terminal command.
+Guards, all three, or the run is refused (403, nothing started):
+  1. demo mode never runs anything (invented rows, no library);
+  2. the request must come from loopback (127.0.0.1 / ::1 /
+     localhost) — a LAN browser hitting this dashboard gets a
+     refusal, not a run, even if the bind was opened up;
+  3. only the allowlisted flags below are accepted; anything
+     else (notably --replace, --yes, --purge-backup, --overwrite
+     for the converter, --remove-converted) is rejected before
+     a subprocess exists. Paths are passed as argv, never through
+     a shell, so a path cannot smuggle a flag in.
 
 Security note, read before binding: there is NO authentication,
 TLS, or rate limiting here, and /api/queue returns full filesystem
 paths — a library inventory. Bind loopback (127.0.0.1, the
 default) for local use; expose it on a LAN only behind a reverse
 proxy with auth (or a firewall rule), never by bare --host 0.0.0.0.
+The run endpoints are the reason the loopback rule is now a
+refusal, not just advice: with actions on board, a non-loopback
+request must not be able to start work.
 """
 from __future__ import annotations
 
 import argparse
+import itertools
 import sqlite3
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 from pathlib import Path
 
 from flask import Flask, jsonify, render_template_string, request
@@ -114,6 +143,11 @@ form{margin:1rem 0}input,select{padding:.3rem}
 </style></head><body>
 <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">HEVC Pipeline Queue</h1>""" + THEME_PICKER_HTML + """</div>
 {% if demo %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — sample data, read-only. This is not your library: run without <code>--demo</code> to see your own state DB.</p>{% endif %}
+<div class="cards" id="features">
+<div class="card"><b>Scan one file or a batch</b><br><code>video-scan --file Movie.mkv</code> or <code>--files-from batch.txt</code> — no whole-directory scan needed (v2.5.0).</div>
+<div class="card"><b>Smart stills</b><br><code>video-stills --smart</code> keeps scene changes only; <code>--dedup</code> drops near-duplicates (v2.6.0).</div>
+<div class="card"><b>Run from here</b><br><a href="/runs">Safe runs</a> — scan, stills, and a convert dry-run. Loopback-only, never a real encode or replace.</div>
+</div>
 <div id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
 {{ summary_html|safe }}</div>
 <form method="get">
@@ -159,6 +193,374 @@ DETAIL_TEMPLATE = """
 """ + THEME_PICKER_SCRIPT + """
 </body></html>
 """
+
+# The Run section is one <section> so freeze.py can replace it
+# wholesale with a static note (a <form> would 404 on Pages).
+RUNS_TEMPLATE = """
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Safe runs — HEVC Pipeline</title>
+""" + THEME_INIT_SCRIPT + THEME_CSS + """
+<style>
+body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
+.card{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:1rem;margin:1rem 0}
+label{display:block;margin:.5rem 0 .2rem}input,select,textarea{padding:.3rem;width:100%;box-sizing:border-box}
+button{padding:.4rem 1rem;margin-top:.5rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto}
+</style></head><body>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/">← Queue</a></p>""" + THEME_PICKER_HTML + """</div>
+<h1>Safe runs</h1>
+<p>Start the safe scripts from here. Loopback-only, and never a
+real encode, swap, or replace — those stay CLI-only. Each run
+shows its exact command and captured output below.</p>
+{% if demo %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — runs are disabled here. Run the dashboard without <code>--demo</code> to start real runs.</p>{% endif %}
+<section id="run-scan"><div class="card"><h2>Scan</h2>
+<form method="post" action="/api/run/scan">
+<label>Target <select name="target">
+<option value="dir">Directory (whole directory)</option>
+<option value="file">File(s) — one per line</option>
+<option value="files_from">Batch list file (--files-from)</option>
+</select></label>
+<label>Directory <input name="dir" placeholder="F:\\Media\\Movies"></label>
+<label>Files, one per line <textarea name="files" rows="3" placeholder="F:\\Movies\\Movie.mkv"></textarea></label>
+<label>Batch list file <input name="files_from" placeholder="batch.txt"></label>
+<label>Report output directory <input name="out_dir" value="reports" required></label>
+<label>Threads <input name="threads" value="8"></label>
+<label>Min size (MB, optional) <input name="min_size_mb" placeholder="0"></label>
+<label><input type="checkbox" name="cropdetect" style="width:auto"> Also detect baked-in black bars (--cropdetect, slower)</label>
+<button>Run scan</button></form></div></section>
+<section id="run-convert"><div class="card"><h2>Convert preview (dry-run only)</h2>
+<p>Lists what <i>would</i> convert, with estimated savings. It
+encodes nothing — a real convert is still a CLI decision.</p>
+<form method="post" action="/api/run/convert-dry-run">
+<label>Priority <select name="priority">
+<option value="high">high</option><option value="medium">medium</option>
+<option value="low">low</option><option value="all">all</option>
+</select></label>
+<label>Limit (0 = all) <input name="limit" value="0"></label>
+<label>Encoder <select name="encoder">
+<option value="x265">x265 (CPU)</option><option value="nvenc">NVENC</option><option value="qsv">QSV</option>
+</select></label>
+<label>CRF / CQ <input name="crf" value="20"></label>
+<button>Preview convert</button></form></div></section>
+<section id="run-stills"><div class="card"><h2>Stills</h2>
+<form method="post" action="/api/run/stills">
+<label>Mode <select name="mode">
+<option value="single">Single video</option><option value="batch">Batch (one file per line)</option><option value="compare">Compare original vs converted</option>
+</select></label>
+<label>Video <input name="input" placeholder="Movie.mkv"></label>
+<label>Batch inputs, one per line <textarea name="inputs" rows="3"></textarea></label>
+<label>Original (compare) <input name="original" placeholder="Movie.mkv"></label>
+<label>Converted (compare) <input name="converted" placeholder="converted\\Movie.hevc.mkv"></label>
+<label>Stills output directory <input name="out_dir" value="stills" required></label>
+<label>Timing <select name="timing">
+<option value="smart">Smart — scene changes only</option>
+<option value="dedup">Dedup — drop near-duplicates</option>
+<option value="count">Evenly spaced (--count)</option>
+<option value="interval">Every N seconds (--interval)</option>
+</select></label>
+<label>Count <input name="count" value="12"></label>
+<label>Interval (seconds) <input name="interval" placeholder="30"></label>
+<label>Scene threshold (smart, 0–1) <input name="scene_threshold" placeholder="0.4"></label>
+<label>Max stills (smart/dedup) <input name="max_stills" placeholder="12"></label>
+<label>Min gap in seconds (smart/dedup) <input name="min_gap" placeholder="5"></label>
+<button>Run stills</button></form></div></section>
+<h2>Run history</h2>
+{% for r in runs %}<div class="card"><b>{{ r.id }}</b> — {{ r.kind }} — <b>{{ r.status }}</b>
+{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}<br>
+<code>{{ ' '.join(r.argv)|e }}</code>
+{% if r.output %}<pre>{{ r.output|e }}</pre>{% endif %}
+{% if r.error %}<p>{{ r.error|e }}</p>{% endif %}</div>
+{% else %}<p>No runs yet in this dashboard session.</p>{% endfor %}
+""" + THEME_PICKER_SCRIPT + """
+</body></html>
+"""
+
+
+# ---------------------------------------------------------------------------
+# Safe run actions (v2.7.0)
+# ---------------------------------------------------------------------------
+# The dashboard runs the suite's own modules as subprocesses
+# (sys.executable -m video_optimizer.<module>), never a shell, so a
+# path or value cannot inject a flag. Each action builds its argv
+# from an allowlist only; the blocklist is a second gate, so a
+# future allowlist slip still cannot smuggle a destructive flag in.
+_FORBIDDEN_TOKENS = {
+    "--replace", "--yes", "--purge-backup", "--remove-converted",
+    "--no-skip-done", "--overwrite",
+}
+_LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "127.0.0.2"}
+
+_RUNS: dict[str, dict] = {}
+_RUNS_LOCK = threading.Lock()
+_RUN_COUNTER = itertools.count(1)
+_MAX_OUTPUT_CHARS = 20000
+
+
+def _is_loopback() -> bool:
+    """True only for a request that arrived over loopback.
+
+    The Flask test client sets remote_addr to 127.0.0.1, so the
+    dashboard tests can exercise the run endpoints; a real LAN
+    browser arrives with its LAN address and is refused.
+    """
+    host = (request.remote_addr or "").strip().lower()
+    if host in _LOOPBACK_HOSTS:
+        return True
+    # IPv6 loopback may arrive bracketed or zone-suffixed.
+    return host.startswith(("[::1]", "::1%"))
+
+
+def _run_allowed(app: Flask) -> tuple[bool, str]:
+    """The three run guards, in order. Returns (allowed, reason)."""
+    if app.config.get("DEMO"):
+        return False, "runs are disabled in demo mode"
+    if not _is_loopback():
+        return False, "runs are loopback-only"
+    return True, ""
+
+
+def _reject_forbidden(argv: list[str]) -> str | None:
+    """Second gate: no argv token may be (or start with) a forbidden flag."""
+    for tok in argv:
+        base = tok.split("=", 1)[0]
+        if base in _FORBIDDEN_TOKENS:
+            return f"forbidden flag: {tok}"
+    return None
+
+
+def _validate_path(value: str, *, must_exist: bool = False) -> str | None:
+    """A path value is a path, not a flag: reject leading '-' and,
+    when must_exist, a path that is not on disk. Returns an error
+    string, or None when the value is acceptable."""
+    if not value or not value.strip():
+        return "empty path"
+    if value.strip().startswith("-"):
+        return f"path looks like a flag: {value}"
+    if must_exist and not Path(value).expanduser().exists():
+        return f"not found: {value}"
+    return None
+
+
+def _validate_int(value: str, name: str, *, minimum: int) -> int | str:
+    """Parse an int form field; returns the int, or an error string."""
+    try:
+        n = int(str(value).strip())
+    except (TypeError, ValueError):
+        return f"{name} must be an integer, got {value!r}"
+    if n < minimum:
+        return f"{name} must be >= {minimum}, got {n}"
+    return n
+
+
+def _start_run(kind: str, argv: list[str]) -> dict:
+    """Record a run and start it in a daemon thread. Returns the record."""
+    run_id = f"run-{next(_RUN_COUNTER)}"
+    record: dict = {
+        "id": run_id, "kind": kind, "argv": argv,
+        "status": "running", "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "finished_at": None, "exit_code": None,
+        "output": "", "error": None,
+    }
+    with _RUNS_LOCK:
+        _RUNS[run_id] = record
+
+    def _work() -> None:
+        try:
+            proc = subprocess.run(
+                argv, capture_output=True, text=True, encoding="utf-8",
+                errors="replace", timeout=3600, check=False)
+            output = (proc.stdout or "") + (proc.stderr or "")
+            with _RUNS_LOCK:
+                record["output"] = output[-_MAX_OUTPUT_CHARS:]
+                record["exit_code"] = proc.returncode
+                record["status"] = "done" if proc.returncode == 0 else "failed"
+                record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        except subprocess.TimeoutExpired:
+            with _RUNS_LOCK:
+                record["status"] = "failed"
+                record["error"] = "timed out after 3600s"
+                record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+        except OSError as exc:
+            with _RUNS_LOCK:
+                record["status"] = "failed"
+                record["error"] = str(exc)
+                record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+    threading.Thread(target=_work, daemon=True).start()
+    return record
+
+
+def _build_scan_argv(form) -> tuple[list[str] | None, str | None]:
+    """Allowlisted video-scan argv from the run form.
+
+    Exactly one target kind: --dir, --file (repeatable, one per
+    line in the form), or --files-from. --out-dir is required so
+    a dashboard run never writes a report next to the library by
+    accident; --threads / --min-size-mb are validated ints/floats.
+    Returns (argv, error).
+    """
+    target = (form.get("target") or "").strip()
+    out_dir = (form.get("out_dir") or "").strip()
+    err = _validate_path(out_dir)
+    if err:
+        return None, f"out_dir: {err}"
+    argv = [sys.executable, "-m", "video_optimizer.video_optimizer_scan",
+            "--out-dir", out_dir]
+    if target == "dir":
+        err = _validate_path(form.get("dir") or "", must_exist=True)
+        if err:
+            return None, err
+        argv += ["--dir", form["dir"].strip()]
+    elif target == "file":
+        files = [ln.strip().strip("\"'") for ln in
+                 (form.get("files") or "").splitlines()]
+        files = [f for f in files if f]
+        if not files:
+            return None, "no --file entries given"
+        for f in files:
+            err = _validate_path(f, must_exist=True)
+            if err:
+                return None, err
+        for f in files:
+            argv += ["--file", f]
+    elif target == "files_from":
+        err = _validate_path(form.get("files_from") or "", must_exist=True)
+        if err:
+            return None, err
+        argv += ["--files-from", form["files_from"].strip()]
+    else:
+        return None, "target must be dir, file, or files_from"
+    threads = _validate_int(form.get("threads") or "8", "--threads", minimum=1)
+    if isinstance(threads, str):
+        return None, threads
+    argv += ["--threads", str(threads)]
+    min_size = (form.get("min_size_mb") or "").strip()
+    if min_size:
+        try:
+            mb = float(min_size)
+        except ValueError:
+            return None, f"--min-size-mb must be a number, got {min_size!r}"
+        if mb < 0:
+            return None, "--min-size-mb must be >= 0"
+        argv += ["--min-size-mb", str(mb)]
+    if form.get("cropdetect"):
+        argv += ["--cropdetect"]
+    return argv, _reject_forbidden(argv)
+
+
+def _build_convert_dry_run_argv(form, db_path: Path) -> tuple[list[str] | None, str | None]:
+    """Allowlisted hevc-convert --dry-run argv. No real encode here:
+    the dry run lists what WOULD convert, with estimated savings,
+    and touches nothing. A real convert stays CLI-only."""
+    argv = [sys.executable, "-m", "video_optimizer.hevc_convert",
+            "--db", str(db_path), "--dry-run"]
+    priority = (form.get("priority") or "high").strip()
+    if priority not in ("high", "medium", "low", "all"):
+        return None, f"priority must be high/medium/low/all, got {priority!r}"
+    argv += ["--priority", priority]
+    limit = _validate_int(form.get("limit") or "0", "--limit", minimum=0)
+    if isinstance(limit, str):
+        return None, limit
+    if limit:
+        argv += ["--limit", str(limit)]
+    encoder = (form.get("encoder") or "x265").strip()
+    if encoder not in ("x265", "nvenc", "qsv"):
+        return None, f"encoder must be x265/nvenc/qsv, got {encoder!r}"
+    argv += ["--encoder", encoder]
+    crf = _validate_int(form.get("crf") or "20", "--crf", minimum=0)
+    if isinstance(crf, str):
+        return None, crf
+    argv += ["--crf", str(crf)]
+    return argv, _reject_forbidden(argv)
+
+
+def _build_stills_argv(form) -> tuple[list[str] | None, str | None]:
+    """Allowlisted video-stills argv from the run form.
+
+    Modes: single (one --input), batch --inputs (one per line),
+    compare (--original + --converted). Timing is exactly one of
+    --count / --interval / --smart / --dedup; the smart knobs
+    (--scene-threshold, --max-stills, --min-gap) are validated
+    here, so a bad value is a 400, not a crashed subprocess.
+    """
+    mode = (form.get("mode") or "single").strip()
+    out_dir = (form.get("out_dir") or "").strip()
+    err = _validate_path(out_dir)
+    if err:
+        return None, f"out_dir: {err}"
+    argv = [sys.executable, "-m", "video_optimizer.stills", mode,
+            "--out-dir", out_dir]
+    if mode == "single":
+        err = _validate_path(form.get("input") or "", must_exist=True)
+        if err:
+            return None, err
+        argv += ["--input", form["input"].strip()]
+    elif mode == "batch":
+        inputs = [ln.strip().strip("\"'") for ln in
+                  (form.get("inputs") or "").splitlines()]
+        inputs = [f for f in inputs if f]
+        if not inputs:
+            return None, "no batch inputs given"
+        for f in inputs:
+            err = _validate_path(f, must_exist=True)
+            if err:
+                return None, err
+        argv += ["--inputs", *inputs]
+    elif mode == "compare":
+        for field in ("original", "converted"):
+            err = _validate_path(form.get(field) or "", must_exist=True)
+            if err:
+                return None, err
+        argv += ["--original", form["original"].strip(),
+                 "--converted", form["converted"].strip()]
+    else:
+        return None, "mode must be single, batch, or compare"
+    timing = (form.get("timing") or "smart").strip()
+    if timing == "smart":
+        argv += ["--smart"]
+    elif timing == "dedup":
+        argv += ["--dedup"]
+    elif timing == "count":
+        count = _validate_int(form.get("count") or "12", "--count", minimum=1)
+        if isinstance(count, str):
+            return None, count
+        argv += ["--count", str(count)]
+    elif timing == "interval":
+        try:
+            seconds = float((form.get("interval") or "").strip())
+        except ValueError:
+            return None, "--interval must be a number"
+        if seconds <= 0:
+            return None, "--interval must be > 0"
+        argv += ["--interval", str(seconds)]
+    else:
+        return None, "timing must be smart, dedup, count, or interval"
+    if timing in ("smart", "dedup"):
+        threshold = (form.get("scene_threshold") or "").strip()
+        if threshold:
+            try:
+                th = float(threshold)
+            except ValueError:
+                return None, "--scene-threshold must be a number"
+            if not 0 < th <= 1:
+                return None, "--scene-threshold must be in (0, 1]"
+            argv += ["--scene-threshold", str(th)]
+        max_stills = (form.get("max_stills") or "").strip()
+        if max_stills:
+            n = _validate_int(max_stills, "--max-stills", minimum=1)
+            if isinstance(n, str):
+                return None, n
+            argv += ["--max-stills", str(n)]
+        min_gap = (form.get("min_gap") or "").strip()
+        if min_gap:
+            try:
+                gap = float(min_gap)
+            except ValueError:
+                return None, "--min-gap must be a number"
+            if gap < 0:
+                return None, "--min-gap must be >= 0"
+            argv += ["--min-gap", str(gap)]
+    return argv, _reject_forbidden(argv)
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -371,6 +773,61 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
                                           attempts=attempts)
         finally:
             conn.close()
+
+    def _runs_snapshot() -> list[dict]:
+        with _RUNS_LOCK:
+            return [dict(_RUNS[k]) for k in sorted(_RUNS, reverse=True)]
+
+    @app.get("/runs")
+    def runs_page() -> str:
+        return render_template_string(RUNS_TEMPLATE, runs=_runs_snapshot(),
+                                      demo=app.config["DEMO"])
+
+    def _run_post(builder) -> tuple[object, int]:
+        """Shared POST handler: guards, allowlisted argv, start, redirect.
+
+        *builder* takes (form, db_path) and returns (argv, error).
+        A form POST redirects to /runs (the run shows there, with
+        its output when it finishes); a JSON/API caller gets the
+        run record as JSON instead, so both can use the endpoint.
+        """
+        allowed, reason = _run_allowed(app)
+        if not allowed:
+            return jsonify({"error": reason}), 403
+        argv, err = builder(request.form, app.config["DB_PATH"])
+        if err is not None:
+            return jsonify({"error": err}), 400
+        # kind is the module name, not the -m flag: argv is
+        # [python, -m, video_optimizer.<module>, ...].
+        record = _start_run(argv[2].split(".")[-1], argv)
+        if request.accept_mimetypes.best == "application/json":
+            return jsonify(record), 202
+        from flask import redirect
+        return redirect("/runs", code=303), 303
+
+    @app.post("/api/run/scan")
+    def run_scan() -> tuple[object, int]:
+        return _run_post(lambda form, _db: _build_scan_argv(form))
+
+    @app.post("/api/run/convert-dry-run")
+    def run_convert_dry_run() -> tuple[object, int]:
+        return _run_post(_build_convert_dry_run_argv)
+
+    @app.post("/api/run/stills")
+    def run_stills() -> tuple[object, int]:
+        return _run_post(lambda form, _db: _build_stills_argv(form))
+
+    @app.get("/api/runs")
+    def api_runs() -> object:
+        return jsonify(_runs_snapshot())
+
+    @app.get("/api/runs/<run_id>")
+    def api_run(run_id: str) -> tuple[object, int]:
+        with _RUNS_LOCK:
+            record = _RUNS.get(run_id)
+        if record is None:
+            return jsonify({"error": f"unknown run: {run_id}"}), 404
+        return jsonify(dict(record)), 200
 
     return app
 

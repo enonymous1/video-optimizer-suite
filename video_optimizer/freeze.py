@@ -16,6 +16,9 @@ server is started, no real state.db is touched):
     index.html            the full queue (GET /)
     status-<status>.html  one page per demo status (GET /?status=...)
     file/<slug>.html      one detail page per demo row (GET /file?path=...)
+    runs.html             the Safe runs page (GET /runs), forms stripped
+                          (see below) — it is a static preview of the
+                          local-only run panel, not a working launcher
     api/queue.json        GET /api/queue
     api/summary.json      GET /api/summary
 
@@ -37,6 +40,17 @@ silently:
       HTML, and polling /api/summary-html would 404 on Pages.
     * the theme picker is KEPT: it is pure client-side
       (localStorage + CSS), so dark mode still works on Pages.
+    * the queue page's "Safe runs" link becomes runs.html, and
+      runs.html itself keeps its headings and field labels but
+      loses every <form>: a POST to /api/run/* would 404 on
+      Pages, and runs are loopback-only by design in any case.
+      A static note on runs.html says so, and points at the
+      local dashboard (`video-dashboard`, no --demo) for the
+      working version. The queue page's v2.5/v2.6 feature cards
+      (single-file/batch scan, smart stills) are kept verbatim:
+      they are plain text, so they render fine statically and
+      are what makes the frozen demo reflect the current tool,
+      not just the queue.
 
 Any render that does not return 200 fails loudly (exit 1) —
 in CI that makes the freeze a render smoke test as well as a
@@ -127,11 +141,28 @@ def freeze(out_dir: Path) -> list[Path]:
                 html)
             html = re.sub(r'href="/api/queue[^"]*"',
                           'href="api/queue.json"', html)
+            # The feature card links to the local-only runs page.
+            html = html.replace('href="/runs"', 'href="runs.html"')
             return html
 
         def rewrite_detail(html: str) -> str:
             # The detail page's only server link is "← Queue".
             return html.replace('href="/"', 'href="../index.html"')
+
+        def rewrite_runs(html: str) -> str:
+            # The runs page is a preview only on Pages: strip every
+            # run form (its POST would 404 and runs are loopback-only
+            # anyway) and say so, keeping the headings/labels so the
+            # page still shows what the local panel offers.
+            html = re.sub(r"<form method=\"post\".*?</form>",
+                          "<p><i>Run form — needs the local dashboard "
+                          "(<code>video-dashboard</code>, no "
+                          "<code>--demo</code>). Runs are loopback-only "
+                          "and never start a real encode or replace.</i></p>",
+                          html, flags=re.DOTALL)
+            html = html.replace('href="/"', 'href="index.html"')
+            html = html.replace('action="/api/run/scan"', '')
+            return html
 
         if out_dir.exists():
             shutil.rmtree(out_dir)
@@ -152,6 +183,7 @@ def freeze(out_dir: Path) -> list[Path]:
         for path, _filename in ((r[0], r[1]) for r in DEMO_ROWS):
             write(f"file/{slugs[path]}.html",
                   rewrite_detail(get("/file", path=path)))
+        write("runs.html", rewrite_runs(get("/runs")))
         write("api/queue.json", get("/api/queue"))
         write("api/summary.json", get("/api/summary"))
         return written

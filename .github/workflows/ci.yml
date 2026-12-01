@@ -51,3 +51,5 @@ jobs:
           python tests/test_camcorder_ingest.py
           python tests/test_swap_originals.py
           python tests/test_dashboard.py
+          python tests/test_dashboard_runs.py
+          python tests/test_freeze.py

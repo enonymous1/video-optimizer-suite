@@ -21,7 +21,7 @@ report   state.db    converted/ tree        original paths,
 ```
 
 `video_optimizer/pipeline.py` is the driver that runs scan → import → convert in one
-command. `video_optimizer/dashboard.py` is a read-only view of `state.db` — it does
+command. `video_optimizer/dashboard.py` is a queue view of `state.db` with a Safe runs page (`/runs`) that can start scans, stills, and a convert dry-run — the queue itself does
 not feed the pipeline, it watches it.
 
 ![Pipeline architecture](docs/assets/architecture.svg)
@@ -192,14 +192,32 @@ before first paint, so a saved dark theme never flashes white.
 With JavaScript disabled the picker does nothing and the OS
 preference still applies.
 
+**Safe runs (v2.7.0):** the dashboard can also start the safe
+scripts from a **Safe runs** page (`/runs`, linked from the
+queue page) — `video-scan` (directory, single file(s), or
+`--files-from`), `video-stills` (single / batch / compare,
+`--smart` / `--dedup` / `--count` / `--interval`), and a convert
+**dry-run only**. A real encode, a swap, or a replace has no
+button here, on purpose — those stay CLI-only. Three guards:
+runs are disabled in `--demo` mode, the request must come from
+loopback (a LAN browser gets 403, not a run), and only an
+allowlist of flags is accepted (`--replace` / `--yes` and the
+other destructive flags are refused). Every run shows its exact
+command, status, exit code, and captured output on `/runs` and
+at `GET /api/runs[/<id>]`.
+
 A frozen snapshot of this demo is published on every push to
 main at <https://enonymous1.github.io/video-optimizer-suite/>
 (`.github/workflows/pages.yml` renders it with
 `python -m video_optimizer.freeze`). It is static — filters
 link to frozen status pages, search and live refresh need the
 local dashboard — and the theme picker still works there,
-because it is pure client-side. One-time setup: repo
-Settings → Pages → Source: GitHub Actions.
+because it is pure client-side. The frozen demo also reflects
+the current tool: the queue page carries feature cards for the
+single-file/batch scan and the smart stills, and a frozen
+`runs.html` previews the Safe runs page with its forms stripped
+(runs are loopback-only, so they could never work on Pages).
+One-time setup: repo Settings → Pages → Source: GitHub Actions.
 
 Two quickstart traps, stated up front because both have bitten
 real runs:
@@ -232,12 +250,12 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 | `video_optimizer/resources.py` | Machine-resource sizing (stdlib, psutil optional): `--auto-jobs` and `--threads-per-job`. Sizing is at startup only — no mid-run load or thermal monitoring. |
 | `video_optimizer/common.py` | Shared helpers (byte/duration formatting, console logging, atomic JSON writes) imported by the scanner, converter, and swap script, so the copies cannot drift again. |
 | `video_optimizer/pipeline.py` | End-to-end driver with a PID lockfile. |
-| `video_optimizer/dashboard.py` | Flask + Jinja2 read-only dashboard (app factory, HTMX summary polling). No delete or re-encode buttons, on purpose. |
-| `video_optimizer/stills.py` | Still grabber — single / batch / original-vs-converted side-by-side, with count / interval / timestamps / percents, accurate or fast seek, and a manifest per run. |
+| `video_optimizer/dashboard.py` | Flask + Jinja2 dashboard (app factory, HTMX summary polling). Queue view is read-only for the library; the Safe runs page (`/runs`) can start scans, stills, and a convert dry-run only — loopback-only, disabled in `--demo`, allowlisted flags. No real encode, swap, or replace button, on purpose. |
+| `video_optimizer/stills.py` | Still grabber — single / batch / original-vs-converted side-by-side, with count / interval / timestamps / percents, accurate or fast seek, and a manifest per run. Since v2.6.0 also `--smart` (scene changes) and `--dedup` (drop near-duplicates), thinned by `--min-gap` and capped by `--max-stills`. |
 | `video_optimizer/crf_test.py` | CRF ladder on a short clip — reference clip + encodes at each CRF + size/bitrate table + rough full-file projection + stills compare per CRF. Projections are scene-dependent: order of magnitude only. |
 | `video_optimizer/dvd_ingest.py` | DVD ingest — VIDEO_TS discovery, VTS grouping, IFO headers, one report row per title set, menu preview frames. `--replace` is refused for DVD jobs (the original is a directory). |
 | `video_optimizer/camcorder_ingest.py` | Camcorder ingest — `.mod` / `.tod` / `.m2t` plus camcorder formats the scanner misses, with metadata sidecars and field-order deinterlace. HandBrakeCLI is not used. |
-| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_stills_smart.py` (smart / dedup stills), `test_dashboard.py` (skips when Flask is missing). |
+| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_stills_smart.py` (smart / dedup stills), `test_dashboard.py` (skips when Flask is missing), `test_dashboard_runs.py` (safe run actions, skips when Flask is missing), `test_freeze.py` (frozen demo, skips when Flask is missing). |
 | `pyproject.toml` | Packaging: setuptools build, `video_optimizer` package, and the console-script entry points (`video-scan`, `hevc-convert`, …). |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Container build and example compose setup. |
 | `CHANGELOG.md` | Version history. |
@@ -253,13 +271,14 @@ python tests/test_dvd_ingest.py
 python tests/test_camcorder_ingest.py
 python tests/test_swap_originals.py
 python tests/test_dashboard.py   # skips without Flask
+python tests/test_dashboard_runs.py   # skips without Flask
 python tests/test_freeze.py      # skips without Flask
 ```
 
 The suites use synthetic files and CPU x265 only. NVENC/QSV are
 preflight-checked, not encode-tested, because the test box has no
 GPU — hardware encodes are a post-push, on-hardware gate. CI
-(`.github/workflows/ci.yml`) runs compile + all seven suites on
+(`.github/workflows/ci.yml`) runs compile + all nine suites on
 Ubuntu/Windows, Python 3.10–3.12, after `pip install -e .`.
 
 ### Adding a feature without copying probe helpers
