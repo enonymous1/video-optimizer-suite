@@ -24,8 +24,12 @@ Resilience
 
 Usage
 -----
-    video-scan "D:\\Media\\Movies" --threads 8
-    video-scan /mnt/nas/videos --out-dir reports --min-size-mb 50
+    video-scan --dir "D:\\Media\\Movies" --threads 8
+    video-scan --dir /mnt/nas/videos --out-dir reports --min-size-mb 50
+    video-scan --file "Movie.mkv" --out-dir reports
+    video-scan --file "A.mkv" --file "B.mkv" --out-dir reports
+    video-scan --file "F:\\Movies\\Warhammer*.mkv" --out-dir reports
+    video-scan --files-from batch.txt --out-dir reports
 
 Dependencies: none (stdlib only). Optional: tqdm for a progress bar.
 ffprobe (part of ffmpeg) must be installed and on PATH.
@@ -804,15 +808,18 @@ def find_video_files(root: Path, min_size_mb: float) -> list[Path]:
     return sorted(found)
 
 
-def scan_directory(
-    root: Path, workers: int, min_size_mb: float,
+def _probe_paths(
+    files: list[Path], workers: int,
     crop_opts: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
-    """Probe all video files under *root* in parallel. Returns (rows, errors)."""
-    files = find_video_files(root, min_size_mb)
+    """Probe an already-chosen list of paths in parallel.
+
+    Shared by the directory scan and the explicit-file scan so the
+    two paths cannot drift: same extract_row, same progress, same
+    last-resort guard. Returns (rows, errors).
+    """
     if not files:
         return [], []
-
     rows: list[dict] = []
     errors: list[str] = []
     done = 0
@@ -838,6 +845,135 @@ def scan_directory(
     if progress is not None:
         progress.close()
     return rows, errors
+
+
+def _dedupe_paths(paths: list[Path]) -> list[Path]:
+    """Dedupe paths by resolved location, preserving first-seen order.
+
+    Missing paths cannot resolve, so they dedupe on their absolute
+    spelling instead — a typo listed twice still produces one
+    Error row, not two.
+    """
+    seen: set[str] = set()
+    out: list[Path] = []
+    for p in paths:
+        try:
+            key = str(p.expanduser().resolve())
+        except OSError:
+            key = str(Path(p).expanduser().absolute())
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def scan_directory(
+    root: Path, workers: int, min_size_mb: float,
+    crop_opts: dict | None = None,
+) -> tuple[list[dict], list[str]]:
+    """Probe all video files under *root* in parallel. Returns (rows, errors)."""
+    files = find_video_files(root, min_size_mb)
+    return _probe_paths(files, workers, crop_opts)
+
+
+def scan_files(
+    files: list[Path], workers: int,
+    crop_opts: dict | None = None,
+) -> tuple[list[dict], list[str]]:
+    """Probe exactly the files named — one file, or a batch.
+
+    This is the subset path: unlike scan_directory it does NOT walk
+    a directory, does NOT filter by extension, and does NOT apply
+    --min-size-mb. A file the user names explicitly is probed even
+    if it is small or oddly suffixed; a non-video or missing file
+    does not abort the run — extract_row records it in the Error
+    column and the scan continues, so the report shows what failed.
+    Directories passed as --file are probed too and land as Error
+    rows (ffprobe cannot probe a directory), rather than being
+    silently skipped or recursively walked.
+    """
+    return _probe_paths(_dedupe_paths(files), workers, crop_opts)
+
+
+def _expand_file_arg(entry: Path) -> list[Path]:
+    """Expand one --file / --files-from entry.
+
+    A plain path comes back unchanged. A path whose filename part
+    contains glob characters (* ? [) is expanded against its parent
+    directory (or the cwd when there is no parent part), sorted, and
+    restricted to files — so `--file "F:\\Movies\\Warhammer*.mkv"`
+    scans only the matches, not the whole directory. An unmatched
+    glob is returned unchanged so it becomes a visible Error row
+    instead of silently scanning nothing.
+    """
+    text = str(entry)
+    name = entry.name
+    if not any(c in name for c in "*?["):
+        return [entry]
+    parent = entry.parent if str(entry.parent) not in ("", ".") else Path(".")
+    matches = sorted(p for p in parent.glob(name) if p.is_file())
+    if matches:
+        return matches
+    _log(f"[WARN] No files matched: {text}")
+    return [entry]
+
+
+def read_files_list(list_path: Path) -> tuple[list[Path], str | None]:
+    """Read a --files-from batch list.
+
+    One path per line; blank lines and lines starting with '#'
+    are ignored, surrounding quotes are stripped (drag-and-drop),
+    and '~' is expanded. Returns (paths, error) — error is None
+    on success, otherwise a human-readable message for main() to
+    print and exit 2 with, without creating an empty report.
+    """
+    try:
+        text = list_path.read_text(encoding="utf-8")
+    except OSError as exc:
+        return [], f"Cannot read files list {list_path}: {exc}"
+    paths: list[Path] = []
+    for raw in text.splitlines():
+        line = raw.strip().strip("\"'")
+        if not line or line.startswith("#"):
+            continue
+        paths.append(Path(line).expanduser())
+    return paths, None
+
+
+def collect_explicit_files(
+    cli_files: list[Path] | None,
+    files_from: Path | None,
+) -> tuple[list[Path], str | None]:
+    """Collect --file entries plus --files-from entries, glob-expanded.
+
+    Returns (paths, error). A --files-from read failure is the
+    error; glob misses and missing named files are NOT errors
+    here — they become Error rows in the report via scan_files.
+    """
+    entries: list[Path] = list(cli_files or [])
+    if files_from is not None:
+        listed, err = read_files_list(files_from)
+        if err is not None:
+            return [], err
+        entries.extend(listed)
+    expanded: list[Path] = []
+    for entry in entries:
+        expanded.extend(_expand_file_arg(entry))
+    return _dedupe_paths(expanded), None
+
+
+def explicit_scan_label(files: list[Path]) -> str:
+    """Summary-report label for an explicit-file scan (no --dir)."""
+    if len(files) == 1:
+        return str(files[0])
+    try:
+        import os
+        common = os.path.commonpath([str(p) for p in files])
+    except ValueError:
+        common = ""
+    if common:
+        return f"{common} ({len(files)} explicit files)"
+    return f"{len(files)} explicit files"
 
 
 # ---------------------------------------------------------------------------
@@ -916,7 +1052,7 @@ def _res_bucket(height: object) -> str:
 
 
 def write_summary_report(rows: list[dict], out_dir: Path, stem: str,
-                         scan_root: Path) -> Path:
+                         scan_root: Path | str) -> Path:
     """Write a human-readable Markdown summary of the scan. Returns the path."""
     out_dir.mkdir(parents=True, exist_ok=True)
     path = out_dir / f"{stem}_summary.md"
@@ -1157,6 +1293,21 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     # Made optional so the script can prompt the user if omitted
     ap.add_argument("--dir", dest="directory", type=Path, default=None,
                     help="Root directory to scan recursively (prompts if omitted)")
+    ap.add_argument("--file", dest="files", type=Path, default=None,
+                    action="append",
+                    help="One video file to scan; repeatable. Scans ONLY "
+                         "the named file(s), not a whole directory — the "
+                         "batch/subset path. A filename with * ? [ is a "
+                         "glob against its parent directory. Explicit "
+                         "files bypass the extension filter and "
+                         "--min-size-mb; a missing/non-video entry lands "
+                         "as an Error row instead of aborting the run.")
+    ap.add_argument("--files-from", type=Path, default=None,
+                    help="Text file with one video path per line (blank "
+                         "lines and '#' comments ignored) — a batch list, "
+                         "for when --file repeated gets unwieldy. "
+                         "Combines with --file; --dir, if also given, "
+                         "is scanned too and duplicates are probed once.")
     ap.add_argument("--threads", type=int, default=8,
                     help="Parallel probe workers (default: 8)")
     ap.add_argument("--out-dir", type=Path, default=None,
@@ -1176,12 +1327,18 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
     args = ap.parse_args(argv)
 
+    # Explicit files need no directory: --file / --files-from alone
+    # is a complete scan target, so never prompt for --dir then.
+    # (A --files-from that cannot be read is main()'s exit-2, not
+    # a reason to fall back to prompting for a directory.)
+    has_explicit = bool(args.files) or args.files_from is not None
+
     # 1. Interactive prompt for Input Directory
-    while not args.directory or not args.directory.is_dir():
+    while not has_explicit and (not args.directory or not args.directory.is_dir()):
         if args.directory is not None:
             print(f"[WARN] Directory not found: {args.directory}")
         user_in = input(r"Enter the input directory to scan (e.g., G:\data\media\tv): ").strip()
-        
+
         # Strip quotes in case of terminal drag-and-drop, expand '~' for Unix paths
         clean_path = user_in.strip("\"'")
         if clean_path:
@@ -1223,9 +1380,42 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         crop_opts = {"samples": args.crop_samples, "limit": args.crop_limit}
 
-    _log(f"\nScanning {args.directory} with {args.threads} workers ...")
-    rows, fatal_errors = scan_directory(args.directory, args.threads,
-                                        args.min_size_mb, crop_opts)
+    # Explicit files first: a --files-from read failure is a clean
+    # exit 2 with no report, the same shape as a missing ffprobe.
+    explicit, list_err = collect_explicit_files(args.files, args.files_from)
+    if list_err is not None:
+        print(f"ERROR: {list_err}", file=sys.stderr)
+        return 2
+
+    if args.directory is not None and not args.directory.is_dir():
+        print(f"ERROR: Directory not found: {args.directory}", file=sys.stderr)
+        return 2
+    if args.directory is None and not explicit:
+        # parse_args prompts for a directory in interactive use, so
+        # this is only reachable when stdin is closed / piped empty.
+        print("ERROR: Nothing to scan: pass --dir, --file, or --files-from.",
+              file=sys.stderr)
+        return 2
+
+    # One probe pass over the union: directory files (extension and
+    # min-size filtered, as before) plus explicit files (unfiltered —
+    # the user named them). Deduped, so a --file inside --dir is
+    # probed once, and a file listed twice is reported once.
+    targets: list[Path] = []
+    if args.directory is not None:
+        targets.extend(find_video_files(args.directory, args.min_size_mb))
+    targets.extend(explicit)
+    targets = _dedupe_paths(targets)
+
+    if args.directory is not None and explicit:
+        label = f"{args.directory} + {len(explicit)} explicit file(s)"
+    elif args.directory is not None:
+        label = str(args.directory)
+    else:
+        label = explicit_scan_label(explicit)
+    _log(f"\nScanning {label} with {args.threads} workers "
+         f"({len(targets)} file(s)) ...")
+    rows, fatal_errors = _probe_paths(targets, args.threads, crop_opts)
     if fatal_errors:
         _log(f"[WARN] {len(fatal_errors)} files failed unexpectedly "
              "(see console output).")
@@ -1236,7 +1426,7 @@ def main(argv: list[str] | None = None) -> int:
 
     csv_path, json_path = write_reports(rows, args.out_dir, args.stem)
     summary_path = write_summary_report(rows, args.out_dir, args.stem,
-                                        args.directory)
+                                        label)
     _log(f"\nCSV report:  {csv_path}")
     _log(f"JSON report: {json_path}")
     _log(f"Summary:     {summary_path}")

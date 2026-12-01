@@ -139,6 +139,12 @@ not the library.
 #    prompts interactively and cannot run under cron.
 video-scan --dir /mnt/media --threads 8 --out-dir reports
 
+# One file, or a batch picked out of a directory (no whole-dir scan):
+video-scan --file "Movie.mkv" --out-dir reports
+video-scan --file "A.mkv" --file "B.mkv" --out-dir reports
+video-scan --file "F:\Movies\Warhammer*.mkv" --out-dir reports
+video-scan --files-from batch.txt --out-dir reports
+
 # 2. Import the report into SQLite state
 video-state import --report reports/video_optimization_report.json --db state.db
 video-state summary --db state.db
@@ -217,7 +223,7 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 
 | File | Role |
 |---|---|
-| `video_optimizer/video_optimizer_scan.py` | Analyzer (bundled scanner) — ffprobe scan, candidate flags, CSV/JSON/Markdown reports. Its HEVC savings targets were patched 2026-10-25 to conservative values (1080p: 3.0 Mbps, not the original 2.25); only the `Estimated_*` columns changed, not the candidate thresholds or the converter's CRF encoding. |
+| `video_optimizer/video_optimizer_scan.py` | Analyzer (bundled scanner) — ffprobe scan, candidate flags, CSV/JSON/Markdown reports. Its HEVC savings targets were patched 2026-10-25 to conservative values (1080p: 3.0 Mbps, not the original 2.25); only the `Estimated_*` columns changed, not the candidate thresholds or the converter's CRF encoding. Since v2.5.0 it also scans a single file (`--file`, repeatable, glob-aware) or a batch list (`--files-from`) instead of a whole directory. |
 | `video_optimizer/state_manager.py` | SQLite state + CLI (`import` / `list` / `summary` / `export` / `recover`): atomic job claiming, `interrupted` recovery, fingerprint (size + mtime) so a changed file is re-queued instead of skipped forever. Export writes the core columns back to scanner-style JSON; it is a subset — `Bloat_Flags`, `Crop_*`, `Bit_Depth`, `Pixel_Format`, `FPS`, and some scan columns do not round-trip. |
 | `video_optimizer/hevc_convert.py` | Processor + verifier + replacer: `--encoder x265/nvenc/qsv`, same-filesystem staging, SIGINT/SIGTERM cleanup to `interrupted` (never `converted`), `--replace` with backup + timestamp/permission preservation + rollback. |
 | `video_optimizer/swap_originals.py` | Swap already-converted HEVC files into place without re-encoding: report/log pairing, verify gate, staged copy, `.bak` backup, atomic publish, rollback, `--recover`. |
@@ -231,7 +237,7 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 | `video_optimizer/crf_test.py` | CRF ladder on a short clip — reference clip + encodes at each CRF + size/bitrate table + rough full-file projection + stills compare per CRF. Projections are scene-dependent: order of magnitude only. |
 | `video_optimizer/dvd_ingest.py` | DVD ingest — VIDEO_TS discovery, VTS grouping, IFO headers, one report row per title set, menu preview frames. `--replace` is refused for DVD jobs (the original is a directory). |
 | `video_optimizer/camcorder_ingest.py` | Camcorder ingest — `.mod` / `.tod` / `.m2t` plus camcorder formats the scanner misses, with metadata sidecars and field-order deinterlace. HandBrakeCLI is not used. |
-| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_dashboard.py` (skips when Flask is missing). |
+| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_dashboard.py` (skips when Flask is missing). |
 | `pyproject.toml` | Packaging: setuptools build, `video_optimizer` package, and the console-script entry points (`video-scan`, `hevc-convert`, …). |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Container build and example compose setup. |
 | `CHANGELOG.md` | Version history. |
@@ -241,6 +247,7 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 ```bash
 python -m compileall -q . tests
 python tests/test_smoke.py
+python tests/test_scan_files.py
 python tests/test_dvd_ingest.py
 python tests/test_camcorder_ingest.py
 python tests/test_swap_originals.py
@@ -251,7 +258,7 @@ python tests/test_freeze.py      # skips without Flask
 The suites use synthetic files and CPU x265 only. NVENC/QSV are
 preflight-checked, not encode-tested, because the test box has no
 GPU — hardware encodes are a post-push, on-hardware gate. CI
-(`.github/workflows/ci.yml`) runs compile + all five suites on
+(`.github/workflows/ci.yml`) runs compile + all six suites on
 Ubuntu/Windows, Python 3.10–3.12, after `pip install -e .`.
 
 ### Adding a feature without copying probe helpers
@@ -343,6 +350,17 @@ channels, sample rates, titles, default/forced flags), so the
 report shows what an encode would carry — the converter copies
 audio and subtitles (`-c:a copy`, subtitle copy with `-sn`
 fallback) and the verifier requires the audio makeup to match.
+
+**Single file / batch:** `--dir` always scans the whole
+directory recursively. To inspect one file, or a batch picked
+out of a directory, use `--file` (repeatable, glob-aware) or
+`--files-from` (one path per line, `#` comments and blank lines
+ignored) instead — the report is the same shape, so import and
+convert work unchanged. Explicit files bypass the extension
+filter and `--min-size-mb`; a missing or non-video entry is an
+Error row, not a failed run; `--dir` plus `--file` scans the
+union with duplicates probed once. A `--files-from` list that
+cannot be read exits 2 with no report.
 
 Efficiency targets (H.264 → conservative HEVC estimate):
 1080p 4.5 → 3.0 Mbps, 1440p 8.0 → 5.5, 2160p 15.0 → 10.0,

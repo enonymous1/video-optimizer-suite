@@ -1,5 +1,29 @@
 # Changelog
 
+## v2.5.0 — 2026-12-01: single-file and batch scans
+
+- `video-scan` no longer requires a whole directory. `--file <path>`
+  (repeatable) scans exactly the named file(s) — one file, or a
+  batch picked out of a directory — and `--files-from <list.txt>`
+  reads one path per line (blank lines and `#` comments ignored,
+  quotes stripped). A filename with `* ? [` is a glob against its
+  parent directory, so `--file "F:\\Movies\\Warhammer*.mkv"` scans
+  only the matches. `--dir`, if also given, is scanned too and
+  duplicates are probed once.
+- Explicit files bypass the extension filter and `--min-size-mb`
+  (the user named them); a missing or non-video entry lands as an
+  Error row and the run continues, instead of aborting. A
+  `--files-from` list that cannot be read exits 2 with a clean
+  error and no report. `--file` / `--files-from` alone never
+  prompt for a directory. Report format is unchanged, so import,
+  convert, swap, and the dashboard work exactly as before.
+- Internals: the probe loop is now `_probe_paths()` shared by
+  `scan_directory()` and the new `scan_files()`; `collect_explicit_files()`
+  / `read_files_list()` / `explicit_scan_label()` are the new
+  helpers. New `tests/test_scan_files.py` (17 checks, synthetic
+  files): single file, repeated `--file` subset, `--files-from`,
+  glob, missing file, `--dir` + `--file` union, missing list file.
+
 ## v2.4.4 — 2026-11-06: frozen demo on GitHub Pages
 
 - `video_optimizer/freeze.py` (`python -m video_optimizer.freeze`)
