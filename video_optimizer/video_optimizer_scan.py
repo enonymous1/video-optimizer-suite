@@ -30,6 +30,7 @@ Usage
     video-scan --file "A.mkv" --file "B.mkv" --out-dir reports
     video-scan --file "F:\\Movies\\Warhammer*.mkv" --out-dir reports
     video-scan --files-from batch.txt --out-dir reports
+    video-scan --file "Stargate (1994).mkv" --padding-check --out-dir reports
 
 Dependencies: none (stdlib only). Optional: tqdm for a progress bar.
 ffprobe (part of ffmpeg) must be installed and on PATH.
@@ -135,6 +136,11 @@ CSV_COLUMNS = [
     "Cropdetect_Crop", "Crop_Bars",
     "Crop_Top_Px", "Crop_Bottom_Px", "Crop_Left_Px", "Crop_Right_Px",
     "Crop_Confidence_Pct",
+    "Trailing_Black_Seconds", "Trailing_Silence_Seconds",
+    "Trailing_Black_Silence_Seconds",
+    "Longest_Black_Seconds", "Longest_Black_Start_Seconds",
+    "Longest_Silence_Seconds", "Longest_Silence_Start_Seconds",
+    "Last_Content_Seconds",
     "Estimated_HEVC_Bitrate_Mbps", "Estimated_New_Size_GB",
     "Estimated_Savings_GB", "Estimated_Savings_Pct",
     # Checklist columns, filled by hevc_convert.py and preserved across re-scans
@@ -315,16 +321,32 @@ def _is_lossless_audio(stream: dict) -> bool:
     return False
 
 
-def compute_bloat_flags(row: dict, audio_streams: list[dict]) -> list[str]:
+def _fmt_run_seconds(seconds: float) -> str:
+    """Compact run length for a flag token: 45s, 12m30s, 1h01m01s."""
+    total = round(seconds)
+    h, rem = divmod(total, 3600)
+    m, s = divmod(rem, 60)
+    if h:
+        return f"{h}h{m:02d}m{s:02d}s"
+    if m:
+        return f"{m}m{s:02d}s"
+    return f"{s}s"
+
+
+def compute_bloat_flags(row: dict, audio_streams: list[dict],
+                        padding_flag_seconds: float = 30.0) -> list[str]:
     """Bloat flags for one row, from ffprobe stream data (never guessed).
 
     Values are "none" in the report when no flag applies; rows from
     older reports (no Bloat_Flags column at all) are unknown, not none.
     Baked-in black bars ARE flagged here, but only when cropdetect
     ran (opt-in --cropdetect): without it, Crop_Bars is None and no
-    token is added. Deliberately NOT flagged, because this scan
-    cannot establish it: CBR vs VBR (ffprobe reports no reliable
-    bitrate mode for most containers).
+    token is added. Trailing padding / long black & silence runs are
+    likewise flagged only when the padding check ran (opt-in
+    --padding-check): without it the Trailing_* / Longest_* columns
+    are None and no token is added. Deliberately NOT flagged, because
+    this scan cannot establish it: CBR vs VBR (ffprobe reports no
+    reliable bitrate mode for most containers).
     A flag is a candidate for review, not an instruction to delete:
     a 7.1 track or a second language may be exactly what the owner
     wants, and the converter still copies audio unchanged -- these
@@ -372,6 +394,35 @@ def compute_bloat_flags(row: dict, audio_streams: list[dict]) -> list[str]:
     # ---- baked-in black bars (only when cropdetect ran) ----------------
     if row.get("Crop_Bars") in ("letterbox", "pillarbox", "both"):
         flags.append(f"baked-in-bars:{row.get('Cropdetect_Crop') or row['Crop_Bars']}")
+
+    # ---- trailing padding / long runs (only when padding check ran) -----
+    # Overlap (black AND silent to EOF) is the strong signal and takes
+    # precedence: end credits are mostly black but carry music/text,
+    # so black alone is weaker evidence. A longest run that IS the
+    # trailing run is not flagged twice.
+    trailing_overlap = row.get("Trailing_Black_Silence_Seconds")
+    trailing_black = row.get("Trailing_Black_Seconds")
+    trailing_silence = row.get("Trailing_Silence_Seconds")
+    if trailing_overlap is not None and trailing_overlap >= padding_flag_seconds:
+        flags.append(f"trailing-padding:{_fmt_run_seconds(trailing_overlap)}")
+    elif trailing_black is not None and trailing_black >= padding_flag_seconds:
+        flags.append(f"trailing-black:{_fmt_run_seconds(trailing_black)}")
+    elif trailing_silence is not None and trailing_silence >= padding_flag_seconds:
+        flags.append(f"trailing-silence:{_fmt_run_seconds(trailing_silence)}")
+    duration = row.get("Duration_Seconds")
+    for kind, longest, start, trailing in (
+            ("black", row.get("Longest_Black_Seconds"),
+             row.get("Longest_Black_Start_Seconds"), trailing_black),
+            ("silence", row.get("Longest_Silence_Seconds"),
+             row.get("Longest_Silence_Start_Seconds"), trailing_silence)):
+        if longest is None or longest < padding_flag_seconds or start is None:
+            continue
+        is_trailing = (trailing is not None and duration
+                       and abs((duration - trailing) - start) < 2.0
+                       and longest <= trailing + 2.0)
+        if not is_trailing:
+            flags.append(f"long-{kind}-run:{_fmt_run_seconds(longest)}"
+                         f"@{_fmt_run_seconds(start)}")
 
     # ---- audio: whole-file ------------------------------------------------
     if len(audio_streams) >= 3:
@@ -488,9 +539,158 @@ def aggregate_cropdetect(crops: list[tuple[int, int, int, int]],
 
 
 # ---------------------------------------------------------------------------
+# Padding check (long black / silence runs) -- opt-in, whole-file decode
+# ---------------------------------------------------------------------------
+# Unlike cropdetect (sampled), finding a run that reaches EOF needs
+# the end of the file, and finding the longest run anywhere needs
+# all of it -- so this decodes the whole file once, downscaled to
+# 320px wide, with blackdetect and silencedetect in the same pass
+# (proven on a synthetic padded file 2026-12-06: 5s content + 10s
+# black/silent reported black 5.0-14.97 and silence 5-15.0).
+# Off by default for the same reason cropdetect is: the plain scan
+# is ffprobe-only and fast; this is a decode per file.
+PADDING_DETECT_SECONDS = 5.0   # shortest run blackdetect/silencedetect reports
+PADDING_FLAG_SECONDS = 30.0    # trailing/long run at/above this gets a flag
+SILENCE_DB = -50.0             # silencedetect noise floor
+_TRAILING_TOLERANCE_S = 2.0    # run ending this close to EOF counts as trailing
+
+_BLACK_RE = re.compile(
+    r"black_start:([0-9.]+) black_end:([0-9.]+) black_duration:([0-9.]+)")
+_SILENCE_RE = re.compile(r"silence_(start|end): ([0-9.]+)")
+
+
+def parse_padding_runs(stderr_text: str,
+                       duration: float) -> tuple[list[tuple[float, float]],
+                                                  list[tuple[float, float]]]:
+    """Parse blackdetect + silencedetect stderr into (black, silence) runs.
+
+    Each run is (start, end) in seconds, ends clamped to *duration*
+    (silencedetect can report an end a hair past EOF; blackdetect
+    reports the last frame's timestamp, a hair before it). A silence
+    still open at EOF gets end == duration, whether or not ffmpeg
+    emitted a closing silence_end for it.
+    """
+    black: list[tuple[float, float]] = []
+    for m in _BLACK_RE.finditer(stderr_text or ""):
+        start, end = float(m.group(1)), float(m.group(2))
+        end = min(end, duration)
+        if end > start:
+            black.append((start, end))
+    silence: list[tuple[float, float]] = []
+    open_start: float | None = None
+    for m in _SILENCE_RE.finditer(stderr_text or ""):
+        kind, t = m.group(1), float(m.group(2))
+        if kind == "start":
+            open_start = t
+        elif open_start is not None:
+            end = min(t, duration)
+            if end > open_start:
+                silence.append((open_start, end))
+            open_start = None
+    if open_start is not None and duration > open_start:
+        silence.append((open_start, duration))
+    return black, silence
+
+
+def aggregate_padding(black_runs: list[tuple[float, float]],
+                      silence_runs: list[tuple[float, float]],
+                      duration: float, has_video: bool = True,
+                      has_audio: bool = True) -> dict:
+    """Trailing/longest verdicts from parsed runs.
+
+    Trailing = a run ending within tolerance of EOF; its length is
+    measured to EOF (duration - start), not to the run's reported
+    end. Overlap is black AND silent together to EOF -- both
+    intervals end at EOF, so it is the shorter of the two trailing
+    lengths. Columns for a stream the file does not have stay None
+    (unknown), never 0; a checked stream with no runs is 0.0.
+    Last_Content_Seconds is where trailing padding begins (the
+    earlier of the black/silence trailing starts), or the full
+    duration when there is no trailing run.
+    """
+    def trailing(runs: list[tuple[float, float]]) -> float:
+        starts = [s for s, e in runs if e >= duration - _TRAILING_TOLERANCE_S]
+        return round(duration - min(starts), 1) if starts else 0.0
+
+    def longest(runs: list[tuple[float, float]]) -> tuple[float, float | None]:
+        if not runs:
+            return 0.0, None
+        start, end = max(runs, key=lambda r: r[1] - r[0])
+        return round(end - start, 1), round(start, 1)
+
+    trailing_black = trailing(black_runs) if has_video else None
+    trailing_silence = trailing(silence_runs) if has_audio else None
+    longest_black, longest_black_start = (
+        longest(black_runs) if has_video else (None, None))
+    longest_silence, longest_silence_start = (
+        longest(silence_runs) if has_audio else (None, None))
+    overlap = (round(min(trailing_black, trailing_silence), 1)
+               if trailing_black is not None and trailing_silence is not None
+               else None)
+    trailing_lengths = [t for t in (trailing_black, trailing_silence)
+                        if t is not None]
+    last_content = (round(duration - max(trailing_lengths), 1)
+                    if trailing_lengths and max(trailing_lengths) > 0
+                    else round(duration, 1))
+    return {
+        "Trailing_Black_Seconds": trailing_black,
+        "Trailing_Silence_Seconds": trailing_silence,
+        "Trailing_Black_Silence_Seconds": overlap,
+        "Longest_Black_Seconds": longest_black,
+        "Longest_Black_Start_Seconds": longest_black_start,
+        "Longest_Silence_Seconds": longest_silence,
+        "Longest_Silence_Start_Seconds": longest_silence_start,
+        "Last_Content_Seconds": last_content,
+    }
+
+
+def detect_padding(path: Path, duration: float, has_video: bool,
+                   has_audio: bool,
+                   detect_seconds: float = PADDING_DETECT_SECONDS,
+                   silence_db: float = SILENCE_DB) -> dict | None:
+    """One downscaled decode pass: blackdetect + silencedetect.
+
+    Only the first video and first audio stream are checked (a
+    commentary track staying silent says nothing about padding).
+    Returns the aggregate_padding dict, or None when ffmpeg is
+    missing, times out, or exits non-zero -- an incomplete decode
+    cannot establish a trailing verdict, so the columns stay
+    unknown rather than reporting a partial run as fact.
+    """
+    cmd = ["ffmpeg", "-hide_banner", "-loglevel", "info", "-nostdin",
+           "-i", str(path)]
+    if has_video:
+        cmd += ["-map", "0:v:0"]
+    if has_audio:
+        cmd += ["-map", "0:a:0"]
+    if has_video:
+        vf = (f"scale=320:-2,blackdetect=d={detect_seconds}"
+              ":pic_th=0.98:pix_th=0.10")
+        cmd += ["-vf", vf]
+    if has_audio:
+        cmd += ["-af", f"silencedetect=noise={silence_db}dB:d={detect_seconds}"]
+    cmd += ["-f", "null", "-"]
+    # Downscaled decode is normally far faster than realtime, but a
+    # 4K HEVC file on a slow box may not be; allow 1.5x duration.
+    timeout = int(max(900, duration * 1.5))
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True,
+                              encoding="utf-8", errors="replace",
+                              timeout=timeout, check=False)
+    except (FileNotFoundError, subprocess.TimeoutExpired):
+        return None
+    if proc.returncode != 0:
+        return None
+    black_runs, silence_runs = parse_padding_runs(proc.stderr or "", duration)
+    return aggregate_padding(black_runs, silence_runs, duration,
+                             has_video=has_video, has_audio=has_audio)
+
+
+# ---------------------------------------------------------------------------
 # Row extraction
 # ---------------------------------------------------------------------------
-def extract_row(path: Path, crop_opts: dict | None = None) -> dict:
+def extract_row(path: Path, crop_opts: dict | None = None,
+                padding_opts: dict | None = None) -> dict:
     """Build one report row for *path*; errors become an Error column value."""
     row: dict = {col: None for col in CSV_COLUMNS}
     row["Path"] = str(path.resolve())
@@ -633,6 +833,23 @@ def extract_row(path: Path, crop_opts: dict | None = None) -> dict:
         except Exception:  # noqa: BLE001 - a failed crop run must not kill the row
             row["Crop_Bars"] = "inconsistent"
 
+    # ---- padding check (opt-in only) ---------------------------------------
+    # Off by default: this decodes the whole file, unlike the
+    # ffprobe-only scan. When enabled, Trailing_*/Longest_* columns
+    # are filled (0.0 = checked, no run); when disabled, or when the
+    # decode fails, they stay None (unknown, not none).
+    if padding_opts and dur and (v or audio_streams):
+        try:
+            pad = detect_padding(
+                path, dur, has_video=bool(v),
+                has_audio=bool(audio_streams),
+                detect_seconds=padding_opts["detect_seconds"],
+                silence_db=padding_opts["silence_db"])
+        except Exception:  # noqa: BLE001 - a failed decode must not kill the row
+            pad = None
+        if pad:
+            row.update(pad)
+
     # ---- heuristic ---------------------------------------------------------
     candidate, reason = classify_candidate(row)
     row["Optimization_Candidate"] = candidate
@@ -642,7 +859,10 @@ def extract_row(path: Path, crop_opts: dict | None = None) -> dict:
     # "none" = scanned and nothing flagged. Error rows return before
     # this point, so their Bloat_Flags stays None (unknown), and rows
     # from older reports have no column at all (also unknown, not none).
-    bloat = compute_bloat_flags(row, audio_streams)
+    bloat = compute_bloat_flags(
+        row, audio_streams,
+        padding_flag_seconds=(padding_opts["flag_seconds"]
+                              if padding_opts else PADDING_FLAG_SECONDS))
     row["Bloat_Flags"] = " | ".join(bloat) if bloat else "none"
 
     # ---- dry-run savings estimate -----------------------------------------
@@ -811,6 +1031,7 @@ def find_video_files(root: Path, min_size_mb: float) -> list[Path]:
 def _probe_paths(
     files: list[Path], workers: int,
     crop_opts: dict | None = None,
+    padding_opts: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Probe an already-chosen list of paths in parallel.
 
@@ -829,7 +1050,8 @@ def _probe_paths(
         progress = tqdm(total=len(files), desc="Probing", unit="file")
 
     with ThreadPoolExecutor(max_workers=workers) as pool:
-        future_to_path = {pool.submit(extract_row, p, crop_opts): p for p in files}
+        future_to_path = {pool.submit(extract_row, p, crop_opts, padding_opts): p
+                          for p in files}
         for fut in as_completed(future_to_path):
             p = future_to_path[fut]
             try:
@@ -870,15 +1092,17 @@ def _dedupe_paths(paths: list[Path]) -> list[Path]:
 def scan_directory(
     root: Path, workers: int, min_size_mb: float,
     crop_opts: dict | None = None,
+    padding_opts: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Probe all video files under *root* in parallel. Returns (rows, errors)."""
     files = find_video_files(root, min_size_mb)
-    return _probe_paths(files, workers, crop_opts)
+    return _probe_paths(files, workers, crop_opts, padding_opts)
 
 
 def scan_files(
     files: list[Path], workers: int,
     crop_opts: dict | None = None,
+    padding_opts: dict | None = None,
 ) -> tuple[list[dict], list[str]]:
     """Probe exactly the files named — one file, or a batch.
 
@@ -892,7 +1116,7 @@ def scan_files(
     rows (ffprobe cannot probe a directory), rather than being
     silently skipped or recursively walked.
     """
-    return _probe_paths(_dedupe_paths(files), workers, crop_opts)
+    return _probe_paths(_dedupe_paths(files), workers, crop_opts, padding_opts)
 
 
 def _expand_file_arg(entry: Path) -> list[Path]:
@@ -1177,7 +1401,9 @@ def write_summary_report(rows: list[dict], out_dir: Path, stem: str,
     L.append("- Not flagged by this scan: CBR vs VBR (ffprobe reports no "
              "reliable bitrate mode). Baked-in black bars are flagged "
              "only when the scan ran with --cropdetect; otherwise "
-             "Crop_Bars is unknown, not none.")
+             "Crop_Bars is unknown, not none. Trailing padding / long "
+             "black & silence runs are flagged only with "
+             "--padding-check; otherwise Trailing_* is unknown.")
 
     # Cropdetect: only meaningful when the scan ran with --cropdetect.
     # Unknown = no crop run (flag off, or unprobable file), not "no bars".
@@ -1197,6 +1423,50 @@ def write_summary_report(rows: list[dict], out_dir: Path, stem: str,
     else:
         L.append("- Not run: re-scan with --cropdetect to populate "
                  "Crop_* columns (Crop_Bars is unknown, not none).")
+
+    # Padding check: only meaningful when the scan ran with
+    # --padding-check. Unknown = no padding run (flag off, decode
+    # failed, or unprobable file), not "no padding".
+    L.append("\n## Trailing padding / long black & silence runs\n")
+    pad_known = [r for r in ok
+                 if r.get("Trailing_Black_Seconds") is not None
+                 or r.get("Trailing_Silence_Seconds") is not None]
+    if pad_known:
+        pad_tokens = ("trailing-padding", "trailing-black",
+                      "trailing-silence", "long-black-run",
+                      "long-silence-run")
+        pad_flagged = [
+            r for r in pad_known
+            if any(str(r.get("Bloat_Flags") or "").startswith(t)
+                   or f" | {t}" in str(r.get("Bloat_Flags") or "")
+                   for t in pad_tokens)]
+        L.append(f"- Checked: {len(pad_known)} files; flagged: "
+                 f"{len(pad_flagged)}")
+        if pad_flagged:
+            def _trailing_max(r: dict) -> float:
+                return max(r.get("Trailing_Black_Silence_Seconds") or 0,
+                           r.get("Trailing_Black_Seconds") or 0,
+                           r.get("Trailing_Silence_Seconds") or 0)
+            pad_rows = [
+                (r.get("Filename") or "?",
+                 _fmt_duration(r.get("Duration_Seconds")) or "?",
+                 _fmt_run_seconds(_trailing_max(r)),
+                 _fmt_duration(r.get("Last_Content_Seconds")) or "?",
+                 r.get("Bloat_Flags") or "")
+                for r in sorted(pad_flagged, key=_trailing_max,
+                                reverse=True)[:15]]
+            L.append(md_table(
+                ["File", "Duration", "Trailing run", "Last content",
+                 "Flags"], pad_rows))
+        L.append("- A padding flag is a review candidate, not a trim "
+                 "instruction: black AND silent to EOF is the strong "
+                 "signal (credits carry music/text, so black alone is "
+                 "weaker). Nothing is trimmed by this scan; "
+                 "Last_Content_Seconds is where the trailing run "
+                 "begins, if you decide to cut it yourself.")
+    else:
+        L.append("- Not run: re-scan with --padding-check to populate "
+                 "Trailing_* / Longest_* columns (unknown, not none).")
 
     done = [r for r in ok
             if (r.get("Conversion_Status") or "") in CONVERTED_STATES]
@@ -1264,6 +1534,13 @@ def print_summary(rows: list[dict]) -> None:
     barred = [r for r in rows if r.get("Crop_Bars") in ("letterbox", "pillarbox", "both")]
     if barred:
         print(f"Files with baked-in bars: {len(barred)}")
+    padded = [r for r in rows
+              if any(t in str(r.get("Bloat_Flags") or "")
+                     for t in ("trailing-padding", "trailing-black",
+                               "trailing-silence", "long-black-run",
+                               "long-silence-run"))]
+    if padded:
+        print(f"Files with padding flags: {len(padded)}")
     print(f"Probe errors:             {errs}")
     if gb_total:
         print(f"Est. HEVC savings total:  {sav_total:.1f} GB "
@@ -1324,6 +1601,23 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                     help="Cropdetect sample timestamps per file (default: 8)")
     ap.add_argument("--crop-limit", type=int, default=24,
                     help="Cropdetect black threshold 0-255 (default: 24)")
+    ap.add_argument("--padding-check", action="store_true",
+                    help="Also decode each file (downscaled) with ffmpeg "
+                         "blackdetect + silencedetect to find long black / "
+                         "silent runs, especially trailing padding after "
+                         "the credits (whole-file decode, so slower than "
+                         "the ffprobe-only scan; off by default). Check "
+                         "only: nothing is trimmed.")
+    ap.add_argument("--padding-min-seconds", type=float, default=None,
+                    help="Trailing/long run at or above this many seconds "
+                         "gets a Bloat_Flags token (default: 30; "
+                         "needs --padding-check)")
+    ap.add_argument("--padding-detect-seconds", type=float, default=None,
+                    help="Shortest black/silence run to detect at all "
+                         "(default: 5; needs --padding-check)")
+    ap.add_argument("--silence-db", type=float, default=None,
+                    help="Silence noise floor in dB (default: -50; "
+                         "needs --padding-check)")
 
     args = ap.parse_args(argv)
 
@@ -1380,6 +1674,38 @@ def main(argv: list[str] | None = None) -> int:
             return 2
         crop_opts = {"samples": args.crop_samples, "limit": args.crop_limit}
 
+    padding_opts = None
+    padding_knobs = (args.padding_min_seconds, args.padding_detect_seconds,
+                     args.silence_db)
+    if any(k is not None for k in padding_knobs) and not args.padding_check:
+        print("ERROR: --padding-min-seconds / --padding-detect-seconds / "
+              "--silence-db need --padding-check.", file=sys.stderr)
+        return 2
+    if args.padding_check:
+        if not shutil.which("ffmpeg"):
+            print("ERROR: --padding-check needs ffmpeg on PATH.",
+                  file=sys.stderr)
+            return 2
+        flag_seconds = (args.padding_min_seconds
+                        if args.padding_min_seconds is not None
+                        else PADDING_FLAG_SECONDS)
+        detect_seconds = (args.padding_detect_seconds
+                          if args.padding_detect_seconds is not None
+                          else PADDING_DETECT_SECONDS)
+        silence_db = (args.silence_db if args.silence_db is not None
+                      else SILENCE_DB)
+        if (flag_seconds <= 0 or detect_seconds <= 0
+                or detect_seconds > flag_seconds
+                or not -100 <= silence_db <= 0):
+            print("ERROR: --padding-min-seconds and "
+                  "--padding-detect-seconds must be > 0 with detect "
+                  "<= min, and --silence-db in -100..0.",
+                  file=sys.stderr)
+            return 2
+        padding_opts = {"flag_seconds": flag_seconds,
+                        "detect_seconds": detect_seconds,
+                        "silence_db": silence_db}
+
     # Explicit files first: a --files-from read failure is a clean
     # exit 2 with no report, the same shape as a missing ffprobe.
     explicit, list_err = collect_explicit_files(args.files, args.files_from)
@@ -1415,7 +1741,8 @@ def main(argv: list[str] | None = None) -> int:
         label = explicit_scan_label(explicit)
     _log(f"\nScanning {label} with {args.threads} workers "
          f"({len(targets)} file(s)) ...")
-    rows, fatal_errors = _probe_paths(targets, args.threads, crop_opts)
+    rows, fatal_errors = _probe_paths(targets, args.threads, crop_opts,
+                                      padding_opts)
     if fatal_errors:
         _log(f"[WARN] {len(fatal_errors)} files failed unexpectedly "
              "(see console output).")

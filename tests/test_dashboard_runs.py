@@ -97,11 +97,14 @@ def main() -> int:
               body[:200])
         check("queue page links to the runs page",
               "/runs" in client.get("/").get_data(as_text=True))
+        check("scan form has the padding-check checkbox",
+              'name="padding_check"' in body)
 
         # 2. Scan a single file from the dashboard: runs, writes a report.
         resp = client.post("/api/run/scan",
                            data={"target": "file", "files": str(video),
-                                 "out_dir": str(root / "reports")},
+                                 "out_dir": str(root / "reports"),
+                                 "padding_check": "on"},
                            headers=json_hdr)
         check("scan POST starts a run (202)", resp.status_code == 202,
               f"{resp.status_code} {resp.get_data(as_text=True)[:200]}")
@@ -112,7 +115,8 @@ def main() -> int:
               (root / "reports" / "video_optimization_report.json").is_file())
         check("run record shows the exact argv",
               any("video_optimizer_scan" in a for a in rec["argv"])
-              and str(video) in rec["argv"], str(rec["argv"]))
+              and str(video) in rec["argv"]
+              and "--padding-check" in rec["argv"], str(rec["argv"]))
 
         # 3. Smart stills from the dashboard: 2 stills (black, white).
         resp = client.post("/api/run/stills",

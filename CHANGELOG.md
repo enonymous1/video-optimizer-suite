@@ -1,5 +1,45 @@
 # Changelog
 
+## v2.8.0 — 2026-12-06: trailing padding check (black + silence runs)
+
+- `video-scan --padding-check` finds long black and/or silent
+  runs, especially extra time after the credits (the Stargate
+  (1994) case): one whole-file decode pass, downscaled to 320px,
+  with ffmpeg `blackdetect` + `silencedetect` together. New
+  columns: `Trailing_Black_Seconds`, `Trailing_Silence_Seconds`,
+  `Trailing_Black_Silence_Seconds` (black AND silent to EOF),
+  `Longest_Black_Seconds` / `Longest_Silence_Seconds` with start
+  times, and `Last_Content_Seconds` (where the trailing run
+  begins). Runs are detected from 5s
+  (`--padding-detect-seconds`), flagged from 30s
+  (`--padding-min-seconds`), silence floor −50dB (`--silence-db`);
+  the knobs error without `--padding-check` instead of being
+  silently ignored. Only the first video/audio stream is checked.
+  Without the flag the columns stay unknown, not zero; a failed
+  decode also leaves them unknown. Check only — nothing is
+  trimmed.
+- `Bloat_Flags` tokens: `trailing-padding:<len>` for the overlap
+  (the strong signal — credits carry music/text, so black alone
+  is weaker), else `trailing-black:` / `trailing-silence:`, plus
+  `long-black-run:<len>@<start>` / `long-silence-run:` for a
+  longest run that is not already the trailing run. The summary
+  report gains a "Trailing padding / long black & silence runs"
+  section listing flagged files with duration, trailing run, and
+  last-content time.
+- Dashboard: the Safe runs scan form gains a padding-check
+  checkbox, and the queue page a trailing-padding feature card
+  (kept verbatim in the frozen Pages demo). Runtime comparison
+  (manual expected runtime and public-source lookup) was
+  considered and tabled: edition runtimes vary by minutes
+  (Stargate lists 116–130 across versions), so a lookup cannot
+  tell padding from a director's cut — the local overlap check
+  can.
+- New `tests/test_padding_check.py` (22 checks): parse/aggregate
+  units, flag-token precedence, and synthetic padded /
+  credits-like / silent-tail / normal / no-audio files, CLI
+  validation, and an end-to-end scan. Dashboard-run suite gains
+  the checkbox/argv check (20 checks). CI now runs ten suites.
+
 ## v2.7.0 — 2026-12-01: safe dashboard runs + refreshed frozen demo
 
 - The local dashboard can now start the safe scripts from a

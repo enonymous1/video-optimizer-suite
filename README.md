@@ -206,6 +206,25 @@ other destructive flags are refused). Every run shows its exact
 command, status, exit code, and captured output on `/runs` and
 at `GET /api/runs[/<id>]`.
 
+**Trailing padding check (v2.8.0):** `video-scan --padding-check`
+decodes each file once (downscaled) with ffmpeg `blackdetect` +
+`silencedetect` and reports long black / silent runs — trailing
+black, trailing silence, their overlap to end-of-file, the longest
+run anywhere, and `Last_Content_Seconds`. That is the check for a
+movie with extra black/silent time after the credits:
+
+```bash
+video-scan --file "Stargate (1994).mkv" --padding-check --out-dir reports
+```
+
+Runs are detected from 5s and flagged from 30s
+(`--padding-min-seconds`, `--padding-detect-seconds`,
+`--silence-db -50`). Black AND silent together is the strong
+signal — credits carry music/text, so black alone is weaker.
+Check only: nothing is trimmed, and without the flag the
+`Trailing_*` columns stay unknown, not zero. The dashboard scan
+form has the same check as a checkbox.
+
 A frozen snapshot of this demo is published on every push to
 main at <https://enonymous1.github.io/video-optimizer-suite/>
 (`.github/workflows/pages.yml` renders it with
@@ -214,7 +233,8 @@ link to frozen status pages, search and live refresh need the
 local dashboard — and the theme picker still works there,
 because it is pure client-side. The frozen demo also reflects
 the current tool: the queue page carries feature cards for the
-single-file/batch scan and the smart stills, and a frozen
+single-file/batch scan, the smart stills, and the trailing
+padding check, and a frozen
 `runs.html` previews the Safe runs page with its forms stripped
 (runs are loopback-only, so they could never work on Pages).
 One-time setup: repo Settings → Pages → Source: GitHub Actions.
@@ -241,7 +261,7 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 
 | File | Role |
 |---|---|
-| `video_optimizer/video_optimizer_scan.py` | Analyzer (bundled scanner) — ffprobe scan, candidate flags, CSV/JSON/Markdown reports. Its HEVC savings targets were patched 2026-10-25 to conservative values (1080p: 3.0 Mbps, not the original 2.25); only the `Estimated_*` columns changed, not the candidate thresholds or the converter's CRF encoding. Since v2.5.0 it also scans a single file (`--file`, repeatable, glob-aware) or a batch list (`--files-from`) instead of a whole directory. |
+| `video_optimizer/video_optimizer_scan.py` | Analyzer (bundled scanner) — ffprobe scan, candidate flags, CSV/JSON/Markdown reports. Its HEVC savings targets were patched 2026-10-25 to conservative values (1080p: 3.0 Mbps, not the original 2.25); only the `Estimated_*` columns changed, not the candidate thresholds or the converter's CRF encoding. Since v2.5.0 it also scans a single file (`--file`, repeatable, glob-aware) or a batch list (`--files-from`) instead of a whole directory. Since v2.8.0 `--padding-check` adds long black/silence run detection (trailing padding after the credits, longest run anywhere, last-content time); check only, never a trim. |
 | `video_optimizer/state_manager.py` | SQLite state + CLI (`import` / `list` / `summary` / `export` / `recover`): atomic job claiming, `interrupted` recovery, fingerprint (size + mtime) so a changed file is re-queued instead of skipped forever. Export writes the core columns back to scanner-style JSON; it is a subset — `Bloat_Flags`, `Crop_*`, `Bit_Depth`, `Pixel_Format`, `FPS`, and some scan columns do not round-trip. |
 | `video_optimizer/hevc_convert.py` | Processor + verifier + replacer: `--encoder x265/nvenc/qsv`, same-filesystem staging, SIGINT/SIGTERM cleanup to `interrupted` (never `converted`), `--replace` with backup + timestamp/permission preservation + rollback. |
 | `video_optimizer/swap_originals.py` | Swap already-converted HEVC files into place without re-encoding: report/log pairing, verify gate, staged copy, `.bak` backup, atomic publish, rollback, `--recover`. |
@@ -255,7 +275,7 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 | `video_optimizer/crf_test.py` | CRF ladder on a short clip — reference clip + encodes at each CRF + size/bitrate table + rough full-file projection + stills compare per CRF. Projections are scene-dependent: order of magnitude only. |
 | `video_optimizer/dvd_ingest.py` | DVD ingest — VIDEO_TS discovery, VTS grouping, IFO headers, one report row per title set, menu preview frames. `--replace` is refused for DVD jobs (the original is a directory). |
 | `video_optimizer/camcorder_ingest.py` | Camcorder ingest — `.mod` / `.tod` / `.m2t` plus camcorder formats the scanner misses, with metadata sidecars and field-order deinterlace. HandBrakeCLI is not used. |
-| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_stills_smart.py` (smart / dedup stills), `test_dashboard.py` (skips when Flask is missing), `test_dashboard_runs.py` (safe run actions, skips when Flask is missing), `test_freeze.py` (frozen demo, skips when Flask is missing). |
+| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_stills_smart.py` (smart / dedup stills), `test_dashboard.py` (skips when Flask is missing), `test_dashboard_runs.py` (safe run actions, skips when Flask is missing), `test_freeze.py` (frozen demo, skips when Flask is missing), `test_padding_check.py` (black/silence padding check). |
 | `pyproject.toml` | Packaging: setuptools build, `video_optimizer` package, and the console-script entry points (`video-scan`, `hevc-convert`, …). |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Container build and example compose setup. |
 | `CHANGELOG.md` | Version history. |
@@ -273,12 +293,13 @@ python tests/test_swap_originals.py
 python tests/test_dashboard.py   # skips without Flask
 python tests/test_dashboard_runs.py   # skips without Flask
 python tests/test_freeze.py      # skips without Flask
+python tests/test_padding_check.py
 ```
 
 The suites use synthetic files and CPU x265 only. NVENC/QSV are
 preflight-checked, not encode-tested, because the test box has no
 GPU — hardware encodes are a post-push, on-hardware gate. CI
-(`.github/workflows/ci.yml`) runs compile + all nine suites on
+(`.github/workflows/ci.yml`) runs compile + all ten suites on
 Ubuntu/Windows, Python 3.10–3.12, after `pip install -e .`.
 
 ### Adding a feature without copying probe helpers

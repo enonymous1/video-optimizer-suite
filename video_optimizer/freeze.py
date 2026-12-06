@@ -46,8 +46,9 @@ silently:
       Pages, and runs are loopback-only by design in any case.
       A static note on runs.html says so, and points at the
       local dashboard (`video-dashboard`, no --demo) for the
-      working version. The queue page's v2.5/v2.6 feature cards
-      (single-file/batch scan, smart stills) are kept verbatim:
+      working version. The queue page's feature cards
+      (single-file/batch scan, smart stills, trailing padding
+      check) are kept verbatim:
       they are plain text, so they render fine statically and
       are what makes the frozen demo reflect the current tool,
       not just the queue.

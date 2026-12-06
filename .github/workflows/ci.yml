@@ -53,3 +53,4 @@ jobs:
           python tests/test_dashboard.py
           python tests/test_dashboard_runs.py
           python tests/test_freeze.py
+          python tests/test_padding_check.py

@@ -146,6 +146,7 @@ form{margin:1rem 0}input,select{padding:.3rem}
 <div class="cards" id="features">
 <div class="card"><b>Scan one file or a batch</b><br><code>video-scan --file Movie.mkv</code> or <code>--files-from batch.txt</code> — no whole-directory scan needed (v2.5.0).</div>
 <div class="card"><b>Smart stills</b><br><code>video-stills --smart</code> keeps scene changes only; <code>--dedup</code> drops near-duplicates (v2.6.0).</div>
+<div class="card"><b>Trailing padding check</b><br><code>video-scan --padding-check</code> finds long black / silent runs, especially extra time after the credits (v2.8.0).</div>
 <div class="card"><b>Run from here</b><br><a href="/runs">Safe runs</a> — scan, stills, and a convert dry-run. Loopback-only, never a real encode or replace.</div>
 </div>
 <div id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
@@ -227,6 +228,7 @@ shows its exact command and captured output below.</p>
 <label>Threads <input name="threads" value="8"></label>
 <label>Min size (MB, optional) <input name="min_size_mb" placeholder="0"></label>
 <label><input type="checkbox" name="cropdetect" style="width:auto"> Also detect baked-in black bars (--cropdetect, slower)</label>
+<label><input type="checkbox" name="padding_check" style="width:auto"> Also check for trailing black / silent padding (--padding-check, whole-file decode, slower)</label>
 <button>Run scan</button></form></div></section>
 <section id="run-convert"><div class="card"><h2>Convert preview (dry-run only)</h2>
 <p>Lists what <i>would</i> convert, with estimated savings. It
@@ -445,6 +447,8 @@ def _build_scan_argv(form) -> tuple[list[str] | None, str | None]:
         argv += ["--min-size-mb", str(mb)]
     if form.get("cropdetect"):
         argv += ["--cropdetect"]
+    if form.get("padding_check"):
+        argv += ["--padding-check"]
     return argv, _reject_forbidden(argv)
 
 

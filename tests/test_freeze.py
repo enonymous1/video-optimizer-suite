@@ -72,9 +72,10 @@ def main() -> int:
               and 'href="api/queue.json"' in index)
         check("frozen queue links to the frozen status pages",
               all(f'href="status-{s}.html"' in index for s in statuses))
-        check("frozen queue shows the v2.5/v2.6 feature cards",
+        check("frozen queue shows the feature cards",
               "video-scan --file" in index and "--files-from" in index
-              and "video-stills --smart" in index and "--dedup" in index)
+              and "video-stills --smart" in index and "--dedup" in index
+              and "--padding-check" in index)
         check("frozen queue links the runs card to runs.html",
               'href="runs.html"' in index and 'href="/runs"' not in index)
 
