@@ -1,5 +1,31 @@
 # Changelog
 
+## v2.9.8 — 2026-12-07: queue charts, live run polling, vendored assets
+
+Incremental front-end upgrade (Alpine/Pico evaluated and
+skipped: HTMX already covers the interactivity, Pico would
+fight the theme system).
+
+- **Chart.js queue charts:** files by status (doughnut),
+  estimated savings by codec, library size by status, and
+  estimated savings by resolution. Theme-aware (colors from
+  the CSS variables, redrawn on theme/OS change), hidden
+  when there is no DB yet, and baked into the frozen demo.
+- **HTMX live run history:** `/runs` polls `/api/runs-html`
+  every 3s and swaps only the history fragment — no more
+  full-page reload while a run streams. Unchanged polls get
+  a 204 no-swap, so scroll/selection are undisturbed.
+- **Vendored assets, no CDN:** HTMX 1.9.12 and Chart.js
+  4.4.7 ship in `video_optimizer/static/` (versions/licenses
+  in its README) and are served locally; the frozen demo
+  copies them to `assets/`. The dashboard now works fully
+  offline.
+- **Navigation de-stacked:** the "← Queue" / "← Safe runs"
+  back-links duplicated the new top nav; replaced with the
+  Video Optimizer Suite wordmark, and the Safe runs command
+  nav is now underline tabs, visually distinct from the
+  top-nav pills.
+
 ## v2.9.7 — 2026-12-07: Video Optimizer Suite name, top nav, card grid
 
 - The dashboard is **Video Optimizer Suite** everywhere (page

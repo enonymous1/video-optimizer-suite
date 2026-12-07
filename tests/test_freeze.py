@@ -46,7 +46,8 @@ def main() -> int:
             ["index.html"]
             + [f"status-{s}.html" for s in statuses]
             + [f"file/{_slug(r[1])}.html" for r in DEMO_ROWS]
-            + ["runs.html", "api/queue.json", "api/summary.json"]
+            + ["runs.html", "api/queue.json", "api/summary.json",
+               "assets/htmx.min.js", "assets/chart.umd.min.js"]
         )
         check("freeze writes every expected file",
               sorted(p.name for p in first) == sorted(Path(e).name for e in expected)
@@ -67,6 +68,10 @@ def main() -> int:
               and "<form" not in index)
         check("frozen queue has no htmx polling left",
               "hx-get" not in index and "htmx.org" not in index)
+        check("frozen queue charts use vendored local assets",
+              'src="assets/chart.umd.min.js"' in index
+              and 'id="chart-data"' in index
+              and "/static/" not in index)
         check("frozen queue links to frozen detail + JSON files",
               'href="file/sample-film-2021.html"' in index
               and 'href="api/queue.json"' in index)

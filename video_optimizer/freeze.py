@@ -36,8 +36,11 @@ silently:
       the JSON link becomes ``api/queue.json``; detail pages
       link back to ``../index.html``.
     * the htmx <script> and its hx-* attributes are removed:
-      the summary is already server-rendered into the frozen
-      HTML, and polling /api/summary-html would 404 on Pages.
+      the summary/history are already server-rendered into the
+      frozen HTML, and polling would 404 on Pages. Chart.js is
+      kept: the vendored assets are copied to assets/ and the
+      chart data is baked into the page, so charts render
+      statically exactly as they do locally.
     * the theme picker is KEPT: it is pure client-side
       (localStorage + CSS), so dark mode still works on Pages.
     * the queue page's "Safe runs" link becomes runs.html, and
@@ -123,8 +126,8 @@ def freeze(out_dir: Path) -> list[Path]:
             # htmx cannot run statically: drop the script and the
             # polling attributes (the summary is already rendered).
             html = html.replace(
-                '<script src="https://unpkg.com/htmx.org@1.9.12"></script>\n',
-                "")
+                '<script src="/static/htmx.min.js"></script>\n', "")
+            html = html.replace('src="/static/', 'src="assets/')
             html = html.replace(
                 ' hx-get="/api/summary-html" hx-trigger="every 30s"'
                 ' hx-swap="innerHTML"',
@@ -169,6 +172,10 @@ def freeze(out_dir: Path) -> list[Path]:
             html = html.replace('href="/runs#', 'href="runs.html#')
             html = html.replace('href="/runs"', 'href="runs.html"')
             html = html.replace('action="/api/run/scan"', '')
+            # No live polling on a static host.
+            html = html.replace(
+                '<script src="/static/htmx.min.js"></script>\n', "")
+            html = re.sub(r' hx-(get|trigger|vals|swap)="[^"]*"', "", html)
             return html
 
         if out_dir.exists():
@@ -193,6 +200,11 @@ def freeze(out_dir: Path) -> list[Path]:
         write("runs.html", rewrite_runs(get("/runs")))
         write("api/queue.json", get("/api/queue"))
         write("api/summary.json", get("/api/summary"))
+        # Vendored assets the frozen pages reference (charts).
+        static_dir = Path(__file__).parent / "static"
+        for name in ("htmx.min.js", "chart.umd.min.js"):
+            write(f"assets/{name}",
+                  (static_dir / name).read_text(encoding="utf-8"))
         return written
 
 

@@ -4,10 +4,11 @@
 Stack choice, deliberately: Flask + Jinja2 (app factory), not FastHTML.
 That is the stack you have already built with (ss-sms-br viewer,
 208-scan dashboard), and it keeps this dashboard a ~200-line file
-instead of a new framework to learn for a queue view. HTMX is used
-only for one thing -- polling the summary/queue fragments -- and it
-is loaded from CDN with a plain-refresh fallback, so the page still
-works with JavaScript disabled (the whole page is server-rendered).
+instead of a new framework to learn for a queue view. HTMX polls
+the summary and run-history fragments; Chart.js draws the queue
+charts. Both are vendored in video_optimizer/static/ (no CDN), and
+every page is server-rendered, so it still works with JavaScript
+disabled.
 
 Theme: both pages are theme-aware with the same scheme as the
 208-scan / gas-auditor dashboards — CSS variables, OS default via
@@ -78,6 +79,7 @@ request must not be able to start work.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import itertools
 import json
 import re
@@ -219,7 +221,8 @@ BASE_TEMPLATE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Video Optimizer Suite — Queue</title>
-<script src="https://unpkg.com/htmx.org@1.9.12"></script>
+<script src="/static/htmx.min.js"></script>
+<script src="/static/chart.umd.min.js"></script>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>
 body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}
@@ -242,6 +245,41 @@ form{margin:1rem 0}input,select{padding:.3rem}
 </div>
 <div class="summary-wrap" id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
 {{ summary_html|safe }}</div>
+{% if chart_json != '{}' %}<div class="features-grid" id="charts">
+<div class="card"><b>Files by status</b><div style="position:relative;height:180px"><canvas id="chart-status"></canvas></div></div>
+<div class="card"><b>Estimated savings by codec (GB)</b><div style="position:relative;height:180px"><canvas id="chart-codec"></canvas></div></div>
+<div class="card"><b>Library size by status (GB)</b><div style="position:relative;height:180px"><canvas id="chart-size"></canvas></div></div>
+<div class="card"><b>Estimated savings by resolution (GB)</b><div style="position:relative;height:180px"><canvas id="chart-res"></canvas></div></div>
+</div>
+<script type="application/json" id="chart-data">{{ chart_json|safe }}</script>
+<script>
+(function(){var data=JSON.parse(document.getElementById('chart-data').textContent);
+var charts=[];
+function palette(){var cs=getComputedStyle(document.documentElement);
+var link=cs.getPropertyValue('--link').trim()||'#4da3ff';
+return [link,'#3fb68b','#e0a458','#d96c6c','#9a7fd4','#5bb8c9','#c9c25b','#8a94a6'];}
+function draw(){if(typeof Chart==='undefined'){return;}
+charts.forEach(function(c){c.destroy();});charts=[];
+var cs=getComputedStyle(document.documentElement);
+Chart.defaults.color=cs.getPropertyValue('--fg').trim();
+Chart.defaults.borderColor=cs.getPropertyValue('--border').trim();
+var pal=palette();
+function mk(id,type,labels,values,label){var el=document.getElementById(id);
+if(!el||!labels.length){return;}
+charts.push(new Chart(el,{type:type,data:{labels:labels,datasets:[{label:label,
+data:values,backgroundColor:pal.slice(0,labels.length)}]},
+options:{maintainAspectRatio:false,plugins:{legend:{display:type==='doughnut'}}}}));}
+mk('chart-status','doughnut',data.status_labels,data.status_files,'Files');
+mk('chart-codec','bar',data.codec_labels,data.codec_savings_gb,'Est. savings GB');
+mk('chart-size','bar',data.status_labels,data.status_size_gb,'Size GB');
+mk('chart-res','bar',data.res_labels,data.res_savings_gb,'Est. savings GB');}
+draw();
+new MutationObserver(draw).observe(document.documentElement,
+{attributes:true,attributeFilter:['data-theme']});
+if(window.matchMedia){window.matchMedia('(prefers-color-scheme: dark)')
+.addEventListener('change',draw);}})();
+</script>
+{% endif %}
 <form method="get">
   <input name="q" value="{{ q }}" placeholder="Search filename/path">
   <select name="status"><option value="">All statuses</option>
@@ -279,7 +317,7 @@ DETAIL_TEMPLATE = """
 <!doctype html><html><head><meta charset="utf-8"><title>File detail</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto}</style>
-</head><body><div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/">← Queue</a></p>""" + THEME_PICKER_HTML + """</div>{{ nav_html|safe }}<h1>{{ row.filename or row.path }}</h1>
+</head><body><div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>{{ nav_html|safe }}<h1>{{ row.filename or row.path }}</h1>
 <pre>{{ row|tojson(indent=2) }}</pre><h2>Attempts</h2><ul>
 {% for a in attempts %}<li>{{ a.finished_at }} — <b>{{ a.status }}</b> {{ a.detail or '' }}</li>{% else %}<li>No attempts yet.</li>{% endfor %}</ul>
 """ + THEME_PICKER_SCRIPT + """
@@ -292,6 +330,7 @@ RUNS_TEMPLATE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Safe runs — Video Optimizer Suite</title>
+<script src="/static/htmx.min.js"></script>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>
 body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
@@ -302,9 +341,9 @@ button{padding:.4rem 1rem;margin-top:.5rem}pre{background:var(--pre-bg);padding:
    act as tabs (one form at a time, hash deep-links like
    #run-padding-preview still land on the right form); without
    JS every form shows, stacked, and pills are plain anchors. */
-.run-nav{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0;position:sticky;top:0;background:var(--bg);padding:.5rem 0;z-index:10}
-.run-nav a{border:1px solid var(--border);border-radius:999px;padding:.35rem .8rem;text-decoration:none;color:var(--fg);background:var(--card)}
-.run-nav a[aria-current="true"]{background:var(--link);color:var(--bg);border-color:var(--link);font-weight:600}
+.run-nav{display:flex;gap:1.2rem;flex-wrap:wrap;margin:1rem 0;position:sticky;top:0;background:var(--bg);padding:.5rem 0;z-index:10;border-bottom:1px solid var(--border)}
+.run-nav a{padding:.35rem .1rem;text-decoration:none;color:var(--muted);border-bottom:3px solid transparent;margin-bottom:-1px}
+.run-nav a[aria-current="true"]{color:var(--fg);border-bottom-color:var(--link);font-weight:600}
 @media (min-width:700px){
 form.run-form{display:grid;grid-template-columns:1fr 1fr;gap:.6rem 1rem;align-items:end}
 form.run-form label{margin:0}
@@ -312,7 +351,7 @@ form.run-form label:has(textarea),form.run-form label:has(input[type="checkbox"]
 form.run-form button{justify-self:start;margin-top:0}
 }
 </style></head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/">← Queue</a></p>""" + THEME_PICKER_HTML + """</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>
 {{ nav_html|safe }}
 <h1>Safe runs</h1>
 <p>Start the safe scripts from here. Loopback-only, and never a
@@ -402,13 +441,10 @@ applying the trim is a CLI decision (<code>--apply-trim</code>).</p>
 history below to see the proposal, stills, and clip here —
 no need to dig through the output folder.</p></div></section>
 <h2 id="run-history">Run history</h2>
-{% for r in runs %}<div class="card"><b>{{ r.id }}</b> — {{ r.kind }} — <b>{{ r.status }}</b>
-{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}
-{% if r.kind == 'padding_trim' %} · <a href="/runs/{{ r.id }}/review">Review preview</a>{% endif %}<br>
-<code>{{ ' '.join(r.argv)|e }}</code>
-{% if r.output %}<pre>{{ r.output|e }}</pre>{% endif %}
-{% if r.error %}<p>{{ r.error|e }}</p>{% endif %}</div>
-{% else %}<p>No runs yet in this dashboard session.</p>{% endfor %}
+<div id="run-history-wrap" hx-get="/api/runs-html" hx-trigger="every 3s"
+hx-vals="js:{sig:document.getElementById('run-history-inner').dataset.sig}"
+hx-swap="innerHTML">{{ history_html|safe }}</div>
+<p>Run output updates here live while a run is going — no page reload.</p>
 <script>
 (function(){var tabs=document.querySelectorAll('[data-run-tab]');
 if(!tabs.length){return;}
@@ -425,11 +461,20 @@ show(a.getAttribute('data-run-tab'));});});
 window.addEventListener('hashchange',fromHash);
 fromHash();})();
 </script>
-{% if runs and runs[0].status == 'running' %}<script>setTimeout(function(){location.reload();}, 3000);</script>
-<p>Latest run is still running — this page refreshes every 3 seconds; its output (including padding-check percent) streams in above.</p>{% endif %}
 """ + THEME_PICKER_SCRIPT + """
 </body></html>
 """
+
+
+RUN_HISTORY_TEMPLATE = """<div id="run-history-inner" data-sig="{{ sig }}">
+{% for r in runs %}<div class="card"><b>{{ r.id }}</b> — {{ r.kind }} — <b>{{ r.status }}</b>
+{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}
+{% if r.kind == 'padding_trim' %} · <a href="/runs/{{ r.id }}/review">Review preview</a>{% endif %}<br>
+<code>{{ ' '.join(r.argv)|e }}</code>
+{% if r.output %}<pre>{{ r.output|e }}</pre>{% endif %}
+{% if r.error %}<p>{{ r.error|e }}</p>{% endif %}</div>
+{% else %}<p>No runs yet in this dashboard session.</p>{% endfor %}
+</div>"""
 
 
 ERROR_TEMPLATE = """
@@ -462,7 +507,7 @@ pre{background:var(--pre-bg);padding:1rem;overflow:auto}
 .stills figcaption{color:var(--muted);font-size:.9em}
 video{max-width:100%;border:1px solid var(--border);border-radius:6px}
 </style></head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/runs">← Safe runs</a></p>""" + THEME_PICKER_HTML + """</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>
 {{ nav_html|safe }}
 <h1>Padding preview review</h1>
 <p><b>{{ run.id }}</b> — <b>{{ run.status }}</b>{% if run.exit_code is not none %} (exit {{ run.exit_code }}){% endif %}<br>
@@ -961,6 +1006,29 @@ def _summary(conn: sqlite3.Connection) -> dict:
             "total_saved_gb": round(total["saved"], 2)}
 
 
+def _chart_data(conn: sqlite3.Connection, summary: dict) -> dict:
+    """Queue chart series: status counts/size from the summary,
+    estimated savings grouped by codec and by resolution."""
+    by_status = summary["by_status"]
+    codec = conn.execute(
+        "SELECT COALESCE(video_codec,'unknown') c,"
+        " COALESCE(SUM(estimated_savings_gb),0) gb FROM files"
+        " GROUP BY c ORDER BY gb DESC").fetchall()
+    res = conn.execute(
+        "SELECT COALESCE(resolution,'unknown') r,"
+        " COALESCE(SUM(estimated_savings_gb),0) gb FROM files"
+        " GROUP BY r ORDER BY gb DESC").fetchall()
+    return {
+        "status_labels": list(by_status),
+        "status_files": [v["files"] for v in by_status.values()],
+        "status_size_gb": [v["size_gb"] for v in by_status.values()],
+        "codec_labels": [r["c"] for r in codec],
+        "codec_savings_gb": [round(r["gb"], 2) for r in codec],
+        "res_labels": [r["r"] for r in res],
+        "res_savings_gb": [round(r["gb"], 2) for r in res],
+    }
+
+
 def _has_column(conn: sqlite3.Connection, column: str) -> bool:
     """True when *column* exists on files (old DBs predate source_kind)."""
     return any(r[1] == column
@@ -1111,6 +1179,7 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
                     "WHERE source_kind IS NOT NULL ORDER BY source_kind")]
                     if _has_column(conn, "source_kind") else [])
                 s = _summary(conn)
+                chart = _chart_data(conn, s) if s["total_files"] else {}
                 rows = _queue(conn, status, candidate, q,
                               source_kind=source_kind)
             finally:
@@ -1119,6 +1188,7 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
             if _db_error_kind(exc) != "missing":
                 raise
             statuses, candidates, source_kinds, rows = [], [], [], []
+            chart = {}
             s = dict(_EMPTY_SUMMARY)
             db_notice = _missing_db_notice()
         summary_html = render_template_string(SUMMARY_TEMPLATE, s=s)
@@ -1129,7 +1199,8 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
             status=status, candidate=candidate,
             source_kind=source_kind, q=q,
             demo=app.config["DEMO"], db_notice=db_notice,
-            nav_html=_nav_html("queue"))
+            nav_html=_nav_html("queue"),
+            chart_json=json.dumps(chart))
 
     @app.get("/api/summary")
     def api_summary() -> object:
@@ -1202,13 +1273,32 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
         with _RUNS_LOCK:
             return [dict(_RUNS[k]) for k in sorted(_RUNS, reverse=True)]
 
+    def _history_html() -> tuple[str, str]:
+        runs = _runs_snapshot()
+        sig = hashlib.sha1(json.dumps(
+            [[r["id"], r["status"], len(r["output"])] for r in runs]
+        ).encode()).hexdigest()[:12]
+        return (render_template_string(RUN_HISTORY_TEMPLATE,
+                                       runs=runs, sig=sig), sig)
+
     @app.get("/runs")
     def runs_page() -> str:
+        history_html, _sig = _history_html()
         return render_template_string(
             RUNS_TEMPLATE, runs=_runs_snapshot(),
             demo=app.config["DEMO"],
             error=request.args.get("error", ""),
-            nav_html=_nav_html("runs"))
+            nav_html=_nav_html("runs"), history_html=history_html)
+
+    @app.get("/api/runs-html")
+    def runs_html():
+        # HTMX poll: 204 (no swap) when nothing changed, so the
+        # history updates live without a page reload and without
+        # disturbing scroll/selection while idle.
+        history_html, sig = _history_html()
+        if request.args.get("sig") == sig:
+            return "", 204
+        return history_html
 
     def _run_post(builder) -> tuple[object, int]:
         """Shared POST handler: guards, allowlisted argv, start, redirect.

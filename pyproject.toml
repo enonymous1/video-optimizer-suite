@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "video-optimizer"
-version = "2.9.7"
+version = "2.9.8"
 description = "Inspect, convert, verify, and swap a Plex/Jellyfin library to HEVC — without ever touching an original until you say so."
 readme = "README.md"
 license = { text = "MIT" }
@@ -36,3 +36,6 @@ video-doctor = "video_optimizer.doctor:main"
 
 [tool.setuptools.packages.find]
 include = ["video_optimizer*"]
+
+[tool.setuptools.package-data]
+video_optimizer = ["static/*.js", "static/*.md"]

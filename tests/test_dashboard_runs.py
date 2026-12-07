@@ -242,6 +242,15 @@ def main() -> int:
               f"{resp.status_code} {resp.headers.get('Location')}")
         banner = client.get(
             resp.headers["Location"]).get_data(as_text=True)
+        runs_body = client.get("/runs").get_data(as_text=True)
+        check("run history polls via HTMX, no page reload",
+              'hx-get="/api/runs-html"' in runs_body
+              and "location.reload" not in runs_body)
+        frag = client.get("/api/runs-html").get_data(as_text=True)
+        sig = frag.split('data-sig="')[1].split('"')[0]
+        check("unchanged poll is a 204 no-swap",
+              client.get(f"/api/runs-html?sig={sig}").status_code == 204
+              and client.get("/api/runs-html?sig=stale").status_code == 200)
         check("error banner shows on the runs page",
               "Run not started" in banner and "not found" in banner)
 

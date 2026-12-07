@@ -108,6 +108,16 @@ def main() -> int:
         body = client.get("/").get_data(as_text=True)
         check("demo page shows the Demo mode banner",
               "Demo mode" in body and "not your library" in body)
+        body = client.get("/").get_data(as_text=True)
+        check("queue charts + vendored assets, no CDN",
+              'id="chart-data"' in body
+              and 'src="/static/chart.umd.min.js"' in body
+              and 'src="/static/htmx.min.js"' in body
+              and "unpkg.com" not in body)
+        check("vendored assets are served",
+              client.get("/static/htmx.min.js").status_code == 200
+              and client.get(
+                  "/static/chart.umd.min.js").status_code == 200)
         check("demo page shows all sample rows",
               f"Showing {len(DEMO_ROWS)} of {len(DEMO_ROWS)}" in body
               and "Sample Film (2021).mkv" in body)
