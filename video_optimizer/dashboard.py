@@ -297,6 +297,7 @@ real encode, swap, or replace — those stay CLI-only. Pick a
 command; each run shows its exact command and live output in
 the history below.</p>
 {% if demo %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — runs are disabled here. Run the dashboard without <code>--demo</code> to start real runs.</p>{% endif %}
+{% if error %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Run not started:</b> {{ error|e }}</p>{% endif %}
 <nav class="run-nav" aria-label="Safe run commands">
 <a href="#run-scan" data-run-tab="run-scan">Scan</a>
 <a href="#run-convert" data-run-tab="run-convert">Convert preview</a>
@@ -540,6 +541,38 @@ def _reject_forbidden(argv: list[str]) -> str | None:
         if base in _FORBIDDEN_TOKENS:
             return f"forbidden flag: {tok}"
     return None
+
+
+def _clean_path(value: str) -> str:
+    """A pasted path, cleaned: whitespace and one pair of
+    surrounding quotes stripped. Copying a path out of a CLI
+    command brings its quotes with it ("H:\\...\\Stargate.mp4"),
+    and the quoted string is not a file that exists -- the
+    form should accept what a person pastes."""
+    cleaned = (value or "").strip()
+    if len(cleaned) >= 2 and cleaned[0] == cleaned[-1] and (
+            cleaned[0] in "\"'"):
+        cleaned = cleaned[1:-1].strip()
+    return cleaned
+
+
+_PATH_FIELDS = ("input", "out_dir", "dir", "files_from",
+                "original", "converted", "cut_at")
+_PATH_LIST_FIELDS = ("files", "inputs")
+
+
+def _clean_form(form) -> dict:
+    """Form copy with path fields quote-stripped (see _clean_path)."""
+    cleaned = dict(form)
+    for field in _PATH_FIELDS:
+        if field in cleaned:
+            cleaned[field] = _clean_path(cleaned[field])
+    for field in _PATH_LIST_FIELDS:
+        if field in cleaned:
+            cleaned[field] = "\n".join(
+                _clean_path(line)
+                for line in cleaned[field].splitlines())
+    return cleaned
 
 
 def _validate_path(value: str, *, must_exist: bool = False) -> str | None:
@@ -1140,8 +1173,10 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
 
     @app.get("/runs")
     def runs_page() -> str:
-        return render_template_string(RUNS_TEMPLATE, runs=_runs_snapshot(),
-                                      demo=app.config["DEMO"])
+        return render_template_string(
+            RUNS_TEMPLATE, runs=_runs_snapshot(),
+            demo=app.config["DEMO"],
+            error=request.args.get("error", ""))
 
     def _run_post(builder) -> tuple[object, int]:
         """Shared POST handler: guards, allowlisted argv, start, redirect.
@@ -1150,13 +1185,27 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
         A form POST redirects to /runs (the run shows there, with
         its output when it finishes); a JSON/API caller gets the
         run record as JSON instead, so both can use the endpoint.
+        Errors follow the same split: JSON callers get the error
+        object, a browser form comes back to /runs with the
+        error as a banner instead of a raw JSON page.
         """
+        from urllib.parse import quote as _quote
+
+        from flask import redirect
+
+        def _fail(message: str, status: int) -> tuple[object, int]:
+            if request.accept_mimetypes.best == "application/json":
+                return jsonify({"error": message}), status
+            return redirect(f"/runs?error={_quote(message)}",
+                            code=303), 303
+
         allowed, reason = _run_allowed(app)
         if not allowed:
-            return jsonify({"error": reason}), 403
-        argv, err = builder(request.form, app.config["DB_PATH"])
+            return _fail(reason, 403)
+        argv, err = builder(_clean_form(request.form),
+                            app.config["DB_PATH"])
         if err is not None:
-            return jsonify({"error": err}), 400
+            return _fail(err, 400)
         # kind is the module name, not the -m flag: argv is
         # [python, -m, video_optimizer.<module>, ...].
         kind = argv[2].split(".")[-1]
@@ -1166,7 +1215,6 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
         record = _start_run(kind, argv, meta=meta)
         if request.accept_mimetypes.best == "application/json":
             return jsonify(record), 202
-        from flask import redirect
         return redirect("/runs#run-history", code=303), 303
 
     @app.post("/api/run/scan")

@@ -219,6 +219,32 @@ def main() -> int:
               and len(client.get("/api/runs").get_json()) == before,
               f"{resp.status_code}")
 
+        # 3d2. A path pasted with its CLI quotes still works;
+        # a browser form error returns to /runs with a banner,
+        # not a raw JSON page.
+        resp = client.post("/api/run/padding-preview",
+                           data={"input": f'"{video}"',
+                                 "out_dir": str(root / "padpreview"),
+                                 "padding_min_seconds": "5"},
+                           headers=json_hdr)
+        rec = _wait_done(client, resp.get_json()["id"])
+        check("quoted pasted path is accepted, quotes stripped",
+              rec["status"] == "done"
+              and str(video) in rec["argv"]
+              and f'"{video}"' not in rec["argv"], str(rec["argv"]))
+        resp = client.post("/api/run/padding-preview",
+                           data={"input": str(root / "nope.mp4"),
+                                 "out_dir": str(root / "padpreview")})
+        check("browser form error redirects to /runs banner",
+              resp.status_code == 303
+              and resp.headers.get("Location", "").startswith(
+                  "/runs?error="),
+              f"{resp.status_code} {resp.headers.get('Location')}")
+        banner = client.get(
+            resp.headers["Location"]).get_data(as_text=True)
+        check("error banner shows on the runs page",
+              "Run not started" in banner and "not found" in banner)
+
         # 3e. Run output streams while the run is still running.
         from video_optimizer.dashboard import _RUNS, _start_run
         live = _start_run("probe", [sys.executable, "-c",

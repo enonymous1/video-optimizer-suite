@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.9.6 — 2026-12-07: pasted quoted paths + form error banner
+
+- Dashboard path fields accept a path pasted with its CLI
+  quotes (`"H:\...\Stargate (1994).mp4"`): surrounding
+  quotes/whitespace are stripped from every path field and
+  each line of the file-list fields before validation. The
+  quoted string is not a file that exists, so the form
+  previously answered `not found: "\"H:\\...\""`.
+- Browser form errors return to `/runs` with a "Run not
+  started: ..." banner instead of landing on a raw JSON
+  error page. JSON/API callers still get the error object
+  with the same status codes (400/403).
+
 ## v2.9.5 — 2026-12-07: Safe runs organization + AdminLTE theme menu
 
 - **Safe runs is no longer one long list:** sticky command
