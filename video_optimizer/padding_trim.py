@@ -59,28 +59,35 @@ DEFAULT_PREVIEW_SECONDS = 30.0  # preview window either side of the cut
 def propose_cut(duration: float, pad: dict | None,
                 min_seconds: float = PADDING_FLAG_SECONDS,
                 keep_seconds: float = DEFAULT_KEEP_SECONDS,
-                cut_at: float | None = None) -> dict:
+                cut_at: float | None = None,
+                video_duration: float | None = None,
+                audio_duration: float | None = None) -> dict:
     """Proposed cut verdict from a padding-check result.
 
-    Only the black-AND-silent overlap proposes a trim: black
-    alone may be credits with music, silence alone may be a
-    silent end card, and cutting either on that evidence alone
-    could remove real content. --cut-at overrides detection.
-    Returns {cut_seconds, basis, warnings}; cut_seconds is None
-    when no trim is proposed.
+    Two kinds of evidence propose a trim:
+    * the black-AND-silent overlap to EOF (black alone may be
+      credits with music, silence alone a silent end card), and
+    * a stream-duration mismatch: one stream ends well before
+      the container does while the other is silent/black across
+      the whole excess (the Stargate case, 2026-12-07: video
+      ends at 2:09:39, the silent audio track runs to 7:13:45,
+      so there is no black picture left to overlap with).
+    --cut-at overrides detection. Returns {cut_seconds, basis,
+    warnings}; cut_seconds is None when no trim is proposed.
     """
     warnings: list[str] = []
     pad = pad or {}
     overlap = pad.get("Trailing_Black_Silence_Seconds")
     trailing_black = pad.get("Trailing_Black_Seconds")
     trailing_silence = pad.get("Trailing_Silence_Seconds")
-    if (trailing_black is not None and overlap is not None
+    overlap_proposes = overlap is not None and overlap >= min_seconds
+    if (overlap_proposes and trailing_black is not None
             and trailing_black > overlap + 5):
         warnings.append(
             "Black starts well before the silence does (credits "
             "with music?): the proposed cut keeps that audio and "
             "only removes the black+silent overlap.")
-    if (trailing_silence is not None and overlap is not None
+    if (overlap_proposes and trailing_silence is not None
             and trailing_silence > overlap + 5):
         warnings.append(
             "Silence starts well before the black does: the "
@@ -101,6 +108,28 @@ def propose_cut(duration: float, pad: dict | None,
                 "basis": (f"black+silent overlap {overlap:.1f}s to EOF, "
                           f"keeping {keep_seconds:.1f}s of tail"),
                 "warnings": warnings}
+    # Stream-duration mismatch: the shorter stream has ended and
+    # the longer one carries only silence/black across the excess,
+    # so no overlap can form -- there is no picture (or no audio)
+    # left to overlap with.
+    for shorter, shorter_name, longer_name, trailing_other, other_word in (
+            (video_duration, "video", "audio", trailing_silence, "silent"),
+            (audio_duration, "audio", "video", trailing_black, "black")):
+        if not shorter or trailing_other is None:
+            continue
+        excess = duration - shorter
+        if excess < min_seconds or trailing_other < excess - 5:
+            continue
+        cut = shorter + keep_seconds
+        if cut >= duration:
+            continue
+        return {"cut_seconds": round(cut, 3),
+                "basis": (f"{shorter_name} stream ends at "
+                          f"{fmt_hms(shorter)}; the {longer_name} "
+                          f"stream runs {excess:.1f}s past it and is "
+                          f"{other_word} throughout, keeping "
+                          f"{keep_seconds:.1f}s of tail"),
+                "warnings": warnings}
     if trailing_black is not None and trailing_black >= min_seconds:
         warnings.append(
             "Trailing black without matching silence: no trim "
@@ -119,7 +148,7 @@ def propose_cut(duration: float, pad: dict | None,
         warnings.append(
             f"No trailing black+silent overlap at/above "
             f"{min_seconds:.0f}s; no trim proposed.")
-    return {"cut_seconds": None, "basis": "no overlap proposal",
+    return {"cut_seconds": None, "basis": "no trim proposed",
             "warnings": warnings}
 
 
@@ -158,11 +187,22 @@ def _probe_summary(path: Path) -> dict:
         duration = float(fmt["duration"])
     except (KeyError, TypeError, ValueError):
         duration = None
+    def _stream_duration(codec_type: str) -> float | None:
+        for stream in streams:
+            if stream.get("codec_type") == codec_type:
+                try:
+                    return float(stream["duration"])
+                except (KeyError, TypeError, ValueError):
+                    return None
+        return None
+
     return {
         "duration": duration,
         "has_video": any(s.get("codec_type") == "video" for s in streams),
         "has_audio": any(s.get("codec_type") == "audio" for s in streams),
         "stream_count": len(streams),
+        "video_duration": _stream_duration("video"),
+        "audio_duration": _stream_duration("audio"),
     }
 
 
@@ -174,21 +214,29 @@ def _run_ffmpeg(argv: list[str], timeout: int = 900) -> tuple[bool, str]:
     except (FileNotFoundError, subprocess.TimeoutExpired) as exc:
         return False, str(exc)
     if proc.returncode != 0:
-        return False, (proc.stderr or "").strip()[-300:]
+        lines = [line.strip() for line in (proc.stderr or "").splitlines()
+                 if line.strip()]
+        return False, " | ".join(lines[-2:])[-300:]
     return True, ""
 
 
 def _make_preview(source: Path, out_dir: Path, anchor: float,
                   cut_seconds: float | None, duration: float,
                   has_video: bool, preview_seconds: float,
-                  overwrite: bool) -> dict:
+                  overwrite: bool,
+                  video_duration: float | None = None) -> dict:
     """Preview stills + clip around the anchor. Returns file lists
     and failures; a failed still/clip is reported, never fatal to
-    the proposal itself."""
+    the proposal itself. Stills clamp to the video stream's own
+    duration: past its end there is no frame to grab (the
+    Stargate case, where the container runs hours past the
+    picture)."""
     result: dict = {"stills": [], "clip": None, "failures": []}
     if has_video:
+        still_duration = min(duration, video_duration or duration)
         for i, t in enumerate(
-                preview_timestamps(anchor, duration, preview_seconds), 1):
+                preview_timestamps(anchor, still_duration,
+                                   preview_seconds), 1):
             side = ("keep" if cut_seconds is not None and t < cut_seconds
                     else "drop" if cut_seconds is not None else "check")
             name = f"still_{i:03d}_{side}_t{round(t)}s.jpg"
@@ -247,6 +295,13 @@ def _proposal_md(manifest: dict) -> str:
         f"{pad.get('Trailing_Black_Silence_Seconds')}s"),
         f"- Last content: {pad.get('Last_Content_Seconds')}s",
     ]
+    for label, key in (("Video stream duration", "video_duration_s"),
+                       ("Audio stream duration", "audio_duration_s")):
+        stream_s = manifest.get(key)
+        if stream_s and abs(manifest["duration_s"] - stream_s) > 30:
+            lines.append(f"- {label}: {fmt_hms(stream_s)} "
+                         f"({stream_s:.1f}s) -- differs from the "
+                         "container duration above")
     if cut is not None:
         lines += [
             (f"- **Proposed cut: {fmt_hms(cut)} ({cut:.1f}s)** — "
@@ -410,14 +465,32 @@ def main(argv: list[str] | None = None) -> int:
               f"(0..{duration:.1f}s).", file=sys.stderr)
         return 2
 
+    print(f"Checking {args.file.name} ({fmt_hms(duration)}): "
+          "decoding the whole file once for black + silence runs. "
+          "A feature film takes minutes -- progress below.",
+          flush=True)
+    last_percent = [-1]
+
+    def _progress(fraction: float) -> None:
+        percent = int(fraction * 100)
+        if percent != last_percent[0]:
+            last_percent[0] = percent
+            print(f"\r  padding check: {percent}% "
+                  f"({fmt_hms(fraction * duration)} / "
+                  f"{fmt_hms(duration)})", end="", flush=True)
+
     pad = detect_padding(
         args.file, duration, has_video=probe["has_video"],
         has_audio=probe["has_audio"],
         detect_seconds=args.padding_detect_seconds,
-        silence_db=args.silence_db)
+        silence_db=args.silence_db, progress=_progress)
+    if last_percent[0] >= 0:
+        print("\r  padding check: 100% -- done.          ", flush=True)
     proposal = propose_cut(
         duration, pad, min_seconds=args.padding_min_seconds,
-        keep_seconds=args.keep_seconds, cut_at=cut_at)
+        keep_seconds=args.keep_seconds, cut_at=cut_at,
+        video_duration=probe["video_duration"],
+        audio_duration=probe["audio_duration"])
     cut = proposal["cut_seconds"]
 
     out_dir = args.out_dir or (
@@ -460,6 +533,8 @@ def main(argv: list[str] | None = None) -> int:
         "source": str(args.file),
         "source_name": args.file.name,
         "duration_s": round(duration, 3),
+        "video_duration_s": probe["video_duration"],
+        "audio_duration_s": probe["audio_duration"],
         "padding": pad,
         "cut_seconds": cut,
         "basis": proposal["basis"],
@@ -494,14 +569,18 @@ def main(argv: list[str] | None = None) -> int:
 
     out_dir.mkdir(parents=True, exist_ok=True)
     if not args.skip_preview:
+        print("Writing preview stills + clip...", flush=True)
         manifest["preview"] = _make_preview(
             args.file, out_dir, anchor, cut, duration,
-            probe["has_video"], args.preview_seconds, args.overwrite)
+            probe["has_video"], args.preview_seconds, args.overwrite,
+            video_duration=probe["video_duration"])
         for failure in manifest["preview"]["failures"]:
             print(f"  preview failure: {failure}", file=sys.stderr)
 
     exit_code = 0
     if args.apply_trim:
+        print(f"Writing trimmed file (stream copy): {trim_out}",
+              flush=True)
         trim_out.parent.mkdir(parents=True, exist_ok=True)
         ok, err = _run_ffmpeg(trim_argv, timeout=int(max(900, duration)))
         if not ok or not trim_out.is_file():

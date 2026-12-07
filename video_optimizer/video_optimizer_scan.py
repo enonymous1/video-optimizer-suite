@@ -644,10 +644,24 @@ def aggregate_padding(black_runs: list[tuple[float, float]],
     }
 
 
+_STATS_TIME_RE = re.compile(
+    r"time=([0-9]+):([0-9][0-9]):([0-9][0-9](?:[.][0-9]+)?)")
+
+
+def parse_ffmpeg_stats_time(line: str) -> float | None:
+    """Seconds from an ffmpeg stats line's time= field, or None."""
+    match = _STATS_TIME_RE.search(line)
+    if not match:
+        return None
+    hours, minutes, seconds = match.groups()
+    return int(hours) * 3600 + int(minutes) * 60 + float(seconds)
+
+
 def detect_padding(path: Path, duration: float, has_video: bool,
                    has_audio: bool,
                    detect_seconds: float = PADDING_DETECT_SECONDS,
-                   silence_db: float = SILENCE_DB) -> dict | None:
+                   silence_db: float = SILENCE_DB,
+                   progress=None) -> dict | None:
     """One downscaled decode pass: blackdetect + silencedetect.
 
     Only the first video and first audio stream are checked (a
@@ -656,6 +670,11 @@ def detect_padding(path: Path, duration: float, has_video: bool,
     missing, times out, or exits non-zero -- an incomplete decode
     cannot establish a trailing verdict, so the columns stay
     unknown rather than reporting a partial run as fact.
+
+    ``progress`` is an optional callable taking a fraction in
+    [0, 1]; it is called as ffmpeg's stats lines advance.  A
+    feature film decode takes minutes, so callers that run this
+    in a terminal should pass one -- silence reads as a hang.
     """
     cmd = ["ffmpeg", "-hide_banner", "-loglevel", "info", "-nostdin",
            "-i", str(path)]
@@ -673,15 +692,50 @@ def detect_padding(path: Path, duration: float, has_video: bool,
     # Downscaled decode is normally far faster than realtime, but a
     # 4K HEVC file on a slow box may not be; allow 1.5x duration.
     timeout = int(max(900, duration * 1.5))
-    try:
-        proc = subprocess.run(cmd, capture_output=True, text=True,
-                              encoding="utf-8", errors="replace",
-                              timeout=timeout, check=False)
-    except (FileNotFoundError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    black_runs, silence_runs = parse_padding_runs(proc.stderr or "", duration)
+    if progress is None:
+        try:
+            proc = subprocess.run(cmd, capture_output=True, text=True,
+                                  encoding="utf-8", errors="replace",
+                                  timeout=timeout, check=False)
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return None
+        if proc.returncode != 0:
+            return None
+        stderr_text = proc.stderr or ""
+    else:
+        try:
+            proc = subprocess.Popen(
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
+                text=True, encoding="utf-8", errors="replace")
+        except FileNotFoundError:
+            return None
+        timed_out = threading.Event()
+
+        def _kill() -> None:
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(timeout, _kill)
+        timer.start()
+        lines: list[str] = []
+        last_fraction = -1.0
+        try:
+            assert proc.stderr is not None
+            for line in proc.stderr:
+                lines.append(line)
+                stats_time = parse_ffmpeg_stats_time(line)
+                if stats_time is not None and duration > 0:
+                    fraction = min(1.0, stats_time / duration)
+                    if fraction - last_fraction >= 0.001:
+                        last_fraction = fraction
+                        progress(fraction)
+            proc.wait()
+        finally:
+            timer.cancel()
+        if timed_out.is_set() or proc.returncode != 0:
+            return None
+        stderr_text = "".join(lines)
+    black_runs, silence_runs = parse_padding_runs(stderr_text, duration)
     return aggregate_padding(black_runs, silence_runs, duration,
                              has_video=has_video, has_audio=has_audio)
 
@@ -1705,6 +1759,9 @@ def main(argv: list[str] | None = None) -> int:
         padding_opts = {"flag_seconds": flag_seconds,
                         "detect_seconds": detect_seconds,
                         "silence_db": silence_db}
+        print("Padding check on: each file is decoded in full "
+              "(downscaled) for black + silence runs -- a feature "
+              "film takes minutes per file.", flush=True)
 
     # Explicit files first: a --files-from read failure is a clean
     # exit 2 with no report, the same shape as a missing ffprobe.

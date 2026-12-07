@@ -12,6 +12,8 @@ output. Synthetic solid-colour files only.
 """
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -112,6 +114,36 @@ def main() -> int:
     prop = propose_cut(900.0, None, cut_at=7262.0 / 10)
     check("manual cut-at overrides detection",
           prop["cut_seconds"] == 726.2, str(prop))
+    # Stargate shape: video ends, silent audio runs hours past it,
+    # no black picture left to overlap with.
+    pad = {"Trailing_Black_Seconds": 0.0,
+           "Trailing_Silence_Seconds": 18245.6,
+           "Trailing_Black_Silence_Seconds": 0.0,
+           "Last_Content_Seconds": 7779.5}
+    prop = propose_cut(26025.0, pad, min_seconds=30.0, keep_seconds=2.0,
+                       video_duration=7779.5, audio_duration=26025.0)
+    check("stream mismatch: silent audio past video end proposes cut",
+          prop["cut_seconds"] == 7781.5
+          and "video stream ends" in prop["basis"]
+          and not any("proposed cut keeps" in w
+                      for w in prop["warnings"]), str(prop))
+    pad = {"Trailing_Black_Seconds": 600.0,
+           "Trailing_Silence_Seconds": 0.0,
+           "Trailing_Black_Silence_Seconds": 0.0,
+           "Last_Content_Seconds": 300.0}
+    prop = propose_cut(900.0, pad, min_seconds=30.0, keep_seconds=2.0,
+                       video_duration=900.0, audio_duration=300.0)
+    check("stream mismatch: black picture past audio end proposes cut",
+          prop["cut_seconds"] == 302.0
+          and "audio stream ends" in prop["basis"], str(prop))
+    pad = {"Trailing_Black_Seconds": 0.0,
+           "Trailing_Silence_Seconds": 100.0,
+           "Trailing_Black_Silence_Seconds": 0.0,
+           "Last_Content_Seconds": 800.0}
+    prop = propose_cut(900.0, pad, min_seconds=30.0,
+                       video_duration=300.0, audio_duration=900.0)
+    check("mismatch with audio content in the excess: no trim",
+          prop["cut_seconds"] is None, str(prop))
     check("preview timestamps clamp + dedupe",
           preview_timestamps(7.0, 15.0, 30.0) == [0.0, 5.0, 9.0, 14.5],
           str(preview_timestamps(7.0, 15.0, 30.0)))
@@ -141,9 +173,16 @@ def main() -> int:
         original_size = padded.stat().st_size
 
         preview = root / "preview"
-        rc = trim_main(["--file", str(padded),
-                        "--padding-min-seconds", "5",
-                        "--out-dir", str(preview)])
+        captured = io.StringIO()
+        with contextlib.redirect_stdout(captured):
+            rc = trim_main(["--file", str(padded),
+                            "--padding-min-seconds", "5",
+                            "--out-dir", str(preview)])
+        check("preview prints stage + progress, never silent",
+              "decoding the whole file once" in captured.getvalue()
+              and "padding check:" in captured.getvalue()
+              and "%" in captured.getvalue(),
+              captured.getvalue()[:300])
         manifest = json.loads(
             (preview / "padding_preview_manifest.json")
             .read_text(encoding="utf-8"))
@@ -206,6 +245,36 @@ def main() -> int:
                         "--out-dir", str(credits_preview),
                         "--apply-trim"])
         check("apply with no proposal is a clean error", rc == 2)
+
+        # Stream-mismatch file: 10s picture, 30s audio (tone then
+        # silence) -- the Stargate shape in miniature.
+        mismatch = root / "mismatch.mp4"
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error",
+             "-f", "lavfi", "-i", "color=c=white:s=320x240:d=10:r=30",
+             "-f", "lavfi", "-i", "sine=frequency=440:duration=10",
+             "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+             "-filter_complex",
+             "[2:a]atrim=0:20[sil];[1:a][sil]concat=n=2:v=0:a=1[a]",
+             "-map", "0:v", "-map", "[a]", "-c:v", "libx264",
+             "-pix_fmt", "yuv420p", "-c:a", "aac", str(mismatch)],
+            capture_output=True, check=True)
+        mismatch_preview = root / "mismatch_preview"
+        rc = trim_main(["--file", str(mismatch),
+                        "--padding-min-seconds", "5",
+                        "--out-dir", str(mismatch_preview)])
+        manifest = json.loads(
+            (mismatch_preview / "padding_preview_manifest.json")
+            .read_text(encoding="utf-8"))
+        check("mismatch file: cut proposed at video end + keep",
+              rc == 0 and manifest["cut_seconds"] is not None
+              and 11.0 <= manifest["cut_seconds"] <= 13.0
+              and "video stream ends" in manifest["basis"],
+              str(manifest.get("basis")))
+        check("mismatch preview stills clamp to video stream, no failures",
+              manifest["preview"]["failures"] == []
+              and manifest["preview"]["stills"],
+              str(manifest["preview"]))
         rc = trim_main(["--file", str(credits),
                         "--out-dir", str(root / "manual"),
                         "--cut-at", "0:00:12", "--dry-run"])

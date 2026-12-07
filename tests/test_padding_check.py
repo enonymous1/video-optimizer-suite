@@ -35,7 +35,9 @@ from video_optimizer.video_optimizer_scan import (
     _fmt_run_seconds,
     aggregate_padding,
     compute_bloat_flags,
+    detect_padding,
     extract_row,
+    parse_ffmpeg_stats_time,
     parse_padding_runs,
 )
 from video_optimizer.video_optimizer_scan import (
@@ -246,6 +248,22 @@ def main() -> int:
               "trailing-padding:" in (rows[0]["Bloat_Flags"] or "")
               and "Trailing padding" in summary
               and "padded.mp4" in summary)
+
+        # Progress callback (v2.9.2): a feature-film decode takes
+        # minutes, so callers get fractions instead of silence.
+        check("stats time parses, non-stats line does not",
+              parse_ffmpeg_stats_time(
+                  "frame= 100 time=01:02:03.50 bitrate=1k") == 3723.5
+              and parse_ffmpeg_stats_time("black_start:5") is None)
+        seen: list[float] = []
+        pad = detect_padding(padded, 15.0, True, True,
+                             detect_seconds=5.0, progress=seen.append)
+        check("progress callback fires with fractions in [0, 1]",
+              pad is not None
+              and pad["Trailing_Black_Silence_Seconds"] == 10.0
+              and seen and all(0.0 <= f <= 1.0 for f in seen)
+              and seen[-1] >= 0.9,
+              f"pad={pad} seen={seen}")
 
     print(f"\n{len(failures)} failure(s)" if failures
           else "\nAll padding-check checks passed.")

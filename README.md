@@ -241,10 +241,14 @@ anything is cut:
 video-padding-trim --file "Stargate (1994).mkv" --out-dir preview/stargate
 ```
 
-It re-runs the check, proposes a cut **only** from the
-black-AND-silent overlap (black alone may be credits with
-music; silence alone may be an end card — neither proposes a
-trim), and writes preview stills either side of the cut
+It re-runs the check (whole-file decode, with live percent
+progress — a feature film takes minutes), proposes a cut
+**only** from the black-AND-silent overlap or a
+stream-duration mismatch (one stream ends well before the
+container while the other is silent/black across the excess;
+black alone may be credits with music and silence alone an
+end card — neither proposes a trim), and writes preview
+stills either side of the cut
 (keep/drop), a short clip spanning it, `proposal.md` with the
 exact stream-copy trim command, and a manifest JSON. Nothing
 is trimmed. `--dry-run` prints the proposal and writes

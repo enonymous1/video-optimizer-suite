@@ -1,5 +1,40 @@
 # Changelog
 
+## v2.9.2 — 2026-12-07: padding progress + stream-mismatch proposal
+
+- **Live progress:** the padding decode is a whole-file pass
+  that takes minutes on a feature film and previously printed
+  nothing until it finished — indistinguishable from a hang.
+  `detect_padding` now accepts a progress callback fed from
+  ffmpeg's stats lines, `video-padding-trim` prints the stage
+  plus a percent/elapsed line as it decodes (and stage lines
+  for preview/apply), and `video-scan --padding-check` prints
+  a heads-up that each file is decoded in full.
+- **Stream-duration mismatch proposes a trim** (the real
+  Stargate shape, found live 2026-12-07): container 7:13:45,
+  trailing black 0.0s, trailing silence 18245.6s, last content
+  7779.5s (2:09:39) — the video stream ends there and the
+  silent audio track runs ~5h past it, so no black picture
+  exists to form a black+silent overlap and v2.9.0 proposed
+  nothing. Now, when one stream ends well before the
+  container while the other is silent/black across the whole
+  excess, the cut is proposed at the shorter stream's end
+  (+ `--keep-seconds` tail) with the basis stated. If the
+  longer stream has real content in the excess, still no
+  proposal. Manifest/proposal record per-stream durations
+  when they differ from the container.
+- Preview stills clamp to the video stream's own duration
+  (stills past the picture's end failed with ffmpeg EOF
+  errors); preview failure messages are single-line last
+  errors instead of truncated stderr tails; the
+  silence/black-starts-earlier warnings only fire when a cut
+  is actually proposed.
+- Tests: padding-check suite 24 checks (stats-time parse,
+  progress callback), padding-trim suite 29 checks (mismatch
+  both directions, content-in-excess refusal, synthetic
+  mismatch file end to end, stage/progress output). Twelve
+  suites, all pass.
+
 ## v2.9.1 — 2026-12-07: prerequisite doctor (video-doctor)
 
 - New `video-doctor` (`video_optimizer/doctor.py`): checks
