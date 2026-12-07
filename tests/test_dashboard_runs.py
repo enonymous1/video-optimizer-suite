@@ -148,6 +148,87 @@ def main() -> int:
         check("padding preview argv can never apply a trim",
               any("padding_trim" in a for a in rec["argv"])
               and "--apply-trim" not in rec["argv"], str(rec["argv"]))
+        check("padding preview output streams progress percent",
+              "padding check:" in rec["output"]
+              and "%" in rec["output"], rec["output"][:300])
+        pad_run_id = rec["id"]
+
+        # 3c. Review the preview in the browser: proposal, stills,
+        # clip served from the run's own output directory.
+        resp = client.get(f"/runs/{pad_run_id}/review")
+        review = resp.get_data(as_text=True)
+        check("review page shows proposal + stills + clip",
+              resp.status_code == 200
+              and "Padding preview review" in review
+              and "preview-file/still_" in review
+              and "preview_clip.mkv" in review
+              and "proposal.md" in review,
+              f"{resp.status_code} {review[:200]}")
+        still_name = next(
+            (root / "padpreview").glob("still_*.jpg")).name
+        resp = client.get(
+            f"/runs/{pad_run_id}/preview-file/{still_name}")
+        check("preview still served as jpeg",
+              resp.status_code == 200
+              and resp.mimetype == "image/jpeg",
+              f"{resp.status_code} {resp.mimetype}")
+        check("non-allowlisted preview file is 404",
+              client.get(f"/runs/{pad_run_id}/preview-file/"
+                         "state.db").status_code == 404)
+        check("unknown padding review is 404",
+              client.get("/runs/run-99999/review").status_code == 404)
+        resp = client.get(f"/runs/{pad_run_id}/review",
+                          environ_base={"REMOTE_ADDR": "192.168.1.50"})
+        check("LAN review is refused with 403",
+              resp.status_code == 403, f"{resp.status_code}")
+        check("runs page links to the review",
+              f"/runs/{pad_run_id}/review"
+              in client.get("/runs").get_data(as_text=True))
+
+        # 3d. Manual cut-at + regenerate from the form; bad cut-at
+        # is a 400 before any subprocess exists.
+        resp = client.post("/api/run/padding-preview",
+                           data={"input": str(video),
+                                 "out_dir": str(root / "padpreview"),
+                                 "cut_at": "0:00:07",
+                                 "regenerate": "on"},
+                           headers=json_hdr)
+        rec = _wait_done(client, resp.get_json()["id"])
+        check("manual cut-at + regenerate preview runs",
+              rec["status"] == "done"
+              and "--cut-at" in rec["argv"]
+              and "0:00:07" in rec["argv"]
+              and "--overwrite" in rec["argv"]
+              and "--apply-trim" not in rec["argv"],
+              str(rec["argv"]))
+        before = len(client.get("/api/runs").get_json())
+        resp = client.post("/api/run/padding-preview",
+                           data={"input": str(video),
+                                 "out_dir": str(root / "padpreview"),
+                                 "cut_at": "--apply-trim"},
+                           headers=json_hdr)
+        check("flag-like cut-at is a 400, no run recorded",
+              resp.status_code == 400
+              and len(client.get("/api/runs").get_json()) == before,
+              f"{resp.status_code}")
+
+        # 3e. Run output streams while the run is still running.
+        from video_optimizer.dashboard import _RUNS, _start_run
+        live = _start_run("probe", [sys.executable, "-c",
+                                    ("import time; "
+                                    "print('live-line', flush=True); "
+                                    "time.sleep(2)")])
+        deadline = time.time() + 5
+        streamed = False
+        while time.time() < deadline:
+            snapshot = dict(_RUNS[live["id"]])
+            if "live-line" in snapshot["output"] and (
+                    snapshot["status"] == "running"):
+                streamed = True
+                break
+            time.sleep(0.1)
+        check("run output streams before the run finishes", streamed)
+        _wait_done(client, live["id"])
 
         # 4. Convert dry-run starts (empty DB: nothing to do, exit 0).
         resp = client.post("/api/run/convert-dry-run",
@@ -224,6 +305,8 @@ def main() -> int:
                             headers={"Accept": "application/json"})
         check("demo scan POST is 403", resp.status_code == 403,
               f"{resp.status_code}")
+        check("demo padding review is 403",
+              dclient.get("/runs/run-1/review").status_code == 403)
 
     print(f"\n{len(failures)} failure(s)" if failures else "\nAll dashboard-run checks passed.")
     return 1 if failures else 0

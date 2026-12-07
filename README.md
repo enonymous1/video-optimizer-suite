@@ -264,8 +264,12 @@ video-padding-trim --file "Stargate (1994).mkv" --out-dir preview/stargate --cut
 `--overwrite`, can never write over the input, and verifies
 the result's duration/streams. Replacing the original stays a
 separate manual step. The dashboard Safe runs page can start
-the preview; it can never apply a trim (`--apply-trim` is a
-forbidden dashboard token).
+the preview (with live percent progress, an optional manual
+cut point, and preview regeneration) and each run links to a
+review page showing the proposal, stills, and clip in the
+browser (v2.9.3); it can never apply a trim (`--apply-trim`
+is a forbidden dashboard token) — the review page shows the
+exact go-ahead command instead.
 
 A frozen snapshot of this demo is published on every push to
 main at <https://enonymous1.github.io/video-optimizer-suite/>

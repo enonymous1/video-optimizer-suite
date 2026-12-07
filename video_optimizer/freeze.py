@@ -143,6 +143,7 @@ def freeze(out_dir: Path) -> list[Path]:
             html = re.sub(r'href="/api/queue[^"]*"',
                           'href="api/queue.json"', html)
             # The feature card links to the local-only runs page.
+            html = html.replace('href="/runs#', 'href="runs.html#')
             html = html.replace('href="/runs"', 'href="runs.html"')
             return html
 

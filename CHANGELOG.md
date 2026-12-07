@@ -1,5 +1,34 @@
 # Changelog
 
+## v2.9.3 — 2026-12-07: trigger + review padding preview in the dashboard
+
+- **Review page:** each padding-preview run in the Safe runs
+  history links to `/runs/<id>/review` — proposal (cut, basis,
+  warnings, exact trim + go-ahead commands), keep/drop stills
+  grid, preview clip player, and `proposal.md`, all in the
+  browser instead of digging through the output folder.
+  Preview files are served only under the same guards as
+  starting a run (loopback-only, never demo), allowlisted by
+  filename, and confined to that run's own output directory.
+- **Live run output:** dashboard runs stream output into the
+  run record line by line, and `/runs` (and the review page)
+  auto-refresh while the latest run is running — a padding
+  decode shows its percent progress in the front end too.
+- **Trigger refinements:** the Padding preview form gains a
+  manual cut point (seconds or H:MM:SS, validated) for
+  re-previewing after review, and a regenerate checkbox
+  (preview-files-only overwrite; `--apply-trim` remains
+  forbidden, so a click still can never write the trimmed
+  file). Preview-window validation now accepts exactly 5s,
+  matching the CLI.
+- Applying the trim stays CLI-only by design; the review page
+  shows the exact go-ahead command to run.
+- Tests: dashboard-run suite 34 checks (review page, still
+  serving, allowlist/LAN/demo refusals, cut-at + regenerate,
+  flag-like cut-at 400, live streaming). Twelve suites pass;
+  frozen demo keeps the feature card with its runs link
+  rewritten to `runs.html`.
+
 ## v2.9.2 — 2026-12-07: padding progress + stream-mismatch proposal
 
 - **Live progress:** the padding decode is a whole-file pass

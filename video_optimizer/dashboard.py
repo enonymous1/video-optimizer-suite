@@ -42,7 +42,9 @@ Routes:
     POST /api/run/stills  run video-stills (single/batch/compare) in bg
     POST /api/run/padding-preview
                           run video-padding-trim preview (never applies)
-    GET /api/runs[/<id>]  run status + captured output (JSON)
+    GET /runs/<id>/review padding preview review: proposal, stills,
+                          clip (loopback-only, like the runs)
+    GET /api/runs[/<id>]  run status + live captured output (JSON)
 
 Safe actions (v2.7.0): the queue view stays read-only for the
 library itself, but the dashboard can now START the three safe
@@ -77,6 +79,8 @@ from __future__ import annotations
 
 import argparse
 import itertools
+import json
+import re
 import sqlite3
 import subprocess
 import sys
@@ -85,7 +89,7 @@ import threading
 import time
 from pathlib import Path
 
-from flask import Flask, jsonify, render_template_string, request
+from flask import Flask, jsonify, render_template_string, request, send_file
 
 # Theme plumbing, shared by both pages. Tokens are light by
 # default; the media query supplies dark when the OS asks for it
@@ -148,7 +152,7 @@ form{margin:1rem 0}input,select{padding:.3rem}
 <div class="cards" id="features">
 <div class="card"><b>Scan one file or a batch</b><br><code>video-scan --file Movie.mkv</code> or <code>--files-from batch.txt</code> — no whole-directory scan needed (v2.5.0).</div>
 <div class="card"><b>Smart stills</b><br><code>video-stills --smart</code> keeps scene changes only; <code>--dedup</code> drops near-duplicates (v2.6.0).</div>
-<div class="card"><b>Trailing padding check + preview</b><br><code>video-scan --padding-check</code> finds long black / silent runs after the credits (v2.8.0); <code>video-padding-trim</code> previews the proposed cut with stills/clip before any trim (v2.9.0).</div>
+<div class="card"><b>Trailing padding check + preview</b><br><code>video-scan --padding-check</code> finds long black / silent runs after the credits (v2.8.0); <code>video-padding-trim</code> previews the proposed cut with stills/clip before any trim (v2.9.0) — trigger and review it from <a href="/runs#run-padding-preview">Safe runs</a> (v2.9.3).</div>
 <div class="card"><b>Run from here</b><br><a href="/runs">Safe runs</a> — scan, stills, and a convert dry-run. Loopback-only, never a real encode or replace.</div>
 </div>
 <div id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
@@ -278,18 +282,94 @@ applying the trim is a CLI decision (<code>--apply-trim</code>).</p>
 <label>Preview output directory <input name="out_dir" value="padding-preview" required></label>
 <label>Min overlap to propose a trim (seconds) <input name="padding_min_seconds" placeholder="30"></label>
 <label>Preview window either side (seconds) <input name="preview_seconds" placeholder="30"></label>
-<button>Run padding preview</button></form></div></section>
+<label>Manual cut point (optional, seconds or H:MM:SS — overrides detection) <input name="cut_at" placeholder="2:09:41.5"></label>
+<label><input type="checkbox" name="regenerate" style="width:auto"> Regenerate preview stills/clip if they already exist in the output directory</label>
+<button>Run padding preview</button></form>
+<p>When it finishes, use <b>Review preview</b> in the run
+history below to see the proposal, stills, and clip here —
+no need to dig through the output folder.</p></div></section>
 <h2>Run history</h2>
 {% for r in runs %}<div class="card"><b>{{ r.id }}</b> — {{ r.kind }} — <b>{{ r.status }}</b>
-{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}<br>
+{% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}
+{% if r.kind == 'padding_trim' %} · <a href="/runs/{{ r.id }}/review">Review preview</a>{% endif %}<br>
 <code>{{ ' '.join(r.argv)|e }}</code>
 {% if r.output %}<pre>{{ r.output|e }}</pre>{% endif %}
 {% if r.error %}<p>{{ r.error|e }}</p>{% endif %}</div>
 {% else %}<p>No runs yet in this dashboard session.</p>{% endfor %}
+{% if runs and runs[0].status == 'running' %}<script>setTimeout(function(){location.reload();}, 3000);</script>
+<p>Latest run is still running — this page refreshes every 3 seconds; its output (including padding-check percent) streams in above.</p>{% endif %}
 """ + THEME_PICKER_SCRIPT + """
 </body></html>
 """
 
+
+REVIEW_TEMPLATE = """
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Padding preview review — HEVC Pipeline</title>
+""" + THEME_INIT_SCRIPT + THEME_CSS + """
+<style>
+body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
+.card{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:1rem;margin:1rem 0}
+pre{background:var(--pre-bg);padding:1rem;overflow:auto}
+.stills{display:flex;gap:1rem;flex-wrap:wrap}
+.stills figure{margin:0;max-width:260px}
+.stills img{width:100%;border:1px solid var(--border);border-radius:6px}
+.stills figcaption{color:var(--muted);font-size:.9em}
+video{max-width:100%;border:1px solid var(--border);border-radius:6px}
+</style></head><body>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/runs">← Safe runs</a></p>""" + THEME_PICKER_HTML + """</div>
+<h1>Padding preview review</h1>
+<p><b>{{ run.id }}</b> — <b>{{ run.status }}</b>{% if run.exit_code is not none %} (exit {{ run.exit_code }}){% endif %}<br>
+<code>{{ ' '.join(run.argv)|e }}</code></p>
+{% if manifest %}
+<div class="card"><h2>Proposal</h2>
+<p><b>{{ manifest.source_name|e }}</b> — duration {{ manifest.duration_s }}s
+{% if manifest.video_duration_s %} · video stream {{ manifest.video_duration_s }}s{% endif %}
+{% if manifest.audio_duration_s %} · audio stream {{ manifest.audio_duration_s }}s{% endif %}</p>
+{% if manifest.padding %}<p>Trailing black {{ manifest.padding.Trailing_Black_Seconds }}s ·
+trailing silence {{ manifest.padding.Trailing_Silence_Seconds }}s ·
+overlap {{ manifest.padding.Trailing_Black_Silence_Seconds }}s ·
+last content {{ manifest.padding.Last_Content_Seconds }}s</p>{% endif %}
+{% if manifest.cut_seconds is not none %}
+<p><b>Proposed cut: {{ manifest.cut_seconds }}s</b> — {{ manifest.basis|e }}</p>
+<p>Exact trim command:<br><code>{{ manifest.trim_command|e }}</code></p>
+<p>Go ahead (CLI only — applying is never a dashboard click):<br>
+<code>{{ manifest.apply_command|e }}</code></p>
+{% else %}
+<p><b>No trim proposed</b> — {{ manifest.basis|e }}</p>
+<p>To propose a cut manually, re-run the padding preview on
+<a href="/runs#run-padding-preview">Safe runs</a> with a manual
+cut point.</p>
+{% endif %}
+{% for w in manifest.warnings or [] %}<p>Warning: {{ w|e }}</p>{% endfor %}
+</div>
+{% if manifest.preview and manifest.preview.stills %}
+<div class="card"><h2>Preview stills</h2><div class="stills">
+{% for s in manifest.preview.stills %}
+<figure><img src="/runs/{{ run.id }}/preview-file/{{ s.file }}" alt="{{ s.side }} still at {{ s.timestamp_s }}s">
+<figcaption>{{ s.side }} · {{ s.timestamp_s }}s</figcaption></figure>
+{% endfor %}</div></div>
+{% endif %}
+{% if manifest.preview and manifest.preview.clip %}
+<div class="card"><h2>Preview clip</h2>
+<video controls preload="metadata" src="/runs/{{ run.id }}/preview-file/{{ manifest.preview.clip.file }}"></video>
+<p>From {{ manifest.preview.clip.start_s }}s, {{ manifest.preview.clip.length_s }}s, spanning the cut point. If the browser cannot play MKV, open <code>{{ manifest.preview.clip.file }}</code> in the preview output directory instead.</p></div>
+{% endif %}
+{% if manifest.preview and manifest.preview.failures %}
+<div class="card"><h2>Preview failures</h2>
+{% for f in manifest.preview.failures %}<p>{{ f|e }}</p>{% endfor %}</div>
+{% endif %}
+{% if proposal_md %}<div class="card"><h2>proposal.md</h2><pre>{{ proposal_md|e }}</pre></div>{% endif %}
+{% else %}
+<div class="card"><p>No proposal yet — the run is {{ run.status }}.
+This page refreshes while it runs.</p>
+{% if run.output %}<pre>{{ run.output|e }}</pre>{% endif %}</div>
+{% if run.status == 'running' %}<script>setTimeout(function(){location.reload();}, 3000);</script>{% endif %}
+{% endif %}
+""" + THEME_PICKER_SCRIPT + """
+</body></html>
+"""
 
 # ---------------------------------------------------------------------------
 # Safe run actions (v2.7.0)
@@ -367,8 +447,15 @@ def _validate_int(value: str, name: str, *, minimum: int) -> int | str:
     return n
 
 
-def _start_run(kind: str, argv: list[str]) -> dict:
-    """Record a run and start it in a daemon thread. Returns the record."""
+def _start_run(kind: str, argv: list[str],
+               meta: dict | None = None) -> dict:
+    """Record a run and start it in a daemon thread. Returns the record.
+
+    Output streams into the record line by line as the subprocess
+    produces it, so a minutes-long padding decode shows its
+    percent progress on /runs while it runs instead of silence
+    until it finishes.
+    """
     run_id = f"run-{next(_RUN_COUNTER)}"
     record: dict = {
         "id": run_id, "kind": kind, "argv": argv,
@@ -376,30 +463,49 @@ def _start_run(kind: str, argv: list[str]) -> dict:
         "finished_at": None, "exit_code": None,
         "output": "", "error": None,
     }
+    if meta:
+        record.update(meta)
     with _RUNS_LOCK:
         _RUNS[run_id] = record
 
+    def _finish(status: str, exit_code=None, error=None) -> None:
+        with _RUNS_LOCK:
+            record["status"] = status
+            record["exit_code"] = exit_code
+            record["error"] = error
+            record["finished_at"] = time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
     def _work() -> None:
         try:
-            proc = subprocess.run(
-                argv, capture_output=True, text=True, encoding="utf-8",
-                errors="replace", timeout=3600, check=False)
-            output = (proc.stdout or "") + (proc.stderr or "")
-            with _RUNS_LOCK:
-                record["output"] = output[-_MAX_OUTPUT_CHARS:]
-                record["exit_code"] = proc.returncode
-                record["status"] = "done" if proc.returncode == 0 else "failed"
-                record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
-        except subprocess.TimeoutExpired:
-            with _RUNS_LOCK:
-                record["status"] = "failed"
-                record["error"] = "timed out after 3600s"
-                record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            proc = subprocess.Popen(
+                argv, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                text=True, encoding="utf-8", errors="replace")
         except OSError as exc:
-            with _RUNS_LOCK:
-                record["status"] = "failed"
-                record["error"] = str(exc)
-                record["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+            _finish("failed", error=str(exc))
+            return
+        timed_out = threading.Event()
+
+        def _kill() -> None:
+            timed_out.set()
+            proc.kill()
+
+        timer = threading.Timer(3600, _kill)
+        timer.start()
+        try:
+            assert proc.stdout is not None
+            for line in proc.stdout:
+                with _RUNS_LOCK:
+                    record["output"] = (
+                        record["output"] + line)[-_MAX_OUTPUT_CHARS:]
+            proc.wait()
+        finally:
+            timer.cancel()
+        if timed_out.is_set():
+            _finish("failed", error="timed out after 3600s")
+        else:
+            _finish("done" if proc.returncode == 0 else "failed",
+                    exit_code=proc.returncode)
 
     threading.Thread(target=_work, daemon=True).start()
     return record
@@ -597,9 +703,9 @@ def _build_padding_preview_argv(form) -> tuple[list[str] | None, str | None]:
         return None, f"out_dir: {err}"
     argv = [sys.executable, "-m", "video_optimizer.padding_trim",
             "--file", form["input"].strip(), "--out-dir", out_dir]
-    for field, flag, lo, hi in (
-            ("padding_min_seconds", "--padding-min-seconds", 0, None),
-            ("preview_seconds", "--preview-seconds", 5, 120)):
+    for field, flag, lo, hi, lo_inclusive in (
+            ("padding_min_seconds", "--padding-min-seconds", 0, None, False),
+            ("preview_seconds", "--preview-seconds", 5, 120, True)):
         raw = (form.get(field) or "").strip()
         if not raw:
             continue
@@ -607,13 +713,29 @@ def _build_padding_preview_argv(form) -> tuple[list[str] | None, str | None]:
             value = float(raw)
         except ValueError:
             return None, f"{flag} must be a number"
-        if value <= lo or (hi is not None and value > hi):
+        if (value < lo if lo_inclusive else value <= lo) or (
+                hi is not None and value > hi):
             return None, f"{flag} out of range: {value}"
         argv += [flag, str(value)]
         if flag == "--padding-min-seconds" and value < 5:
             # Detect threshold must not exceed the flag threshold.
             argv += ["--padding-detect-seconds", str(value)]
-    return argv, _reject_forbidden(argv)
+    cut_at = (form.get("cut_at") or "").strip()
+    if cut_at:
+        if not re.fullmatch(
+                r"[0-9]+([.][0-9]+)?"
+                r"|[0-9]+:[0-5][0-9](:[0-5][0-9]([.][0-9]+)?)?",
+                cut_at):
+            return None, ("cut_at must be seconds, M:SS, or H:MM:SS, "
+                          f"got {cut_at!r}")
+        argv += ["--cut-at", cut_at]
+    if form.get("regenerate"):
+        # Preview-only overwrite: regenerates stills/clip in the
+        # out-dir. --apply-trim stays forbidden below, so this can
+        # never write a trimmed file or touch the input.
+        argv.append("--overwrite")
+    return argv, _reject_forbidden(
+        [tok for tok in argv if tok != "--overwrite"])
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
@@ -852,7 +974,11 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
             return jsonify({"error": err}), 400
         # kind is the module name, not the -m flag: argv is
         # [python, -m, video_optimizer.<module>, ...].
-        record = _start_run(argv[2].split(".")[-1], argv)
+        kind = argv[2].split(".")[-1]
+        meta = {}
+        if kind == "padding_trim" and "--out-dir" in argv:
+            meta["out_dir"] = argv[argv.index("--out-dir") + 1]
+        record = _start_run(kind, argv, meta=meta)
         if request.accept_mimetypes.best == "application/json":
             return jsonify(record), 202
         from flask import redirect
@@ -886,6 +1012,67 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
         if record is None:
             return jsonify({"error": f"unknown run: {run_id}"}), 404
         return jsonify(dict(record)), 200
+
+    def _padding_run(run_id: str) -> dict | None:
+        with _RUNS_LOCK:
+            record = _RUNS.get(run_id)
+            record = dict(record) if record else None
+        if record is None or record.get("kind") != "padding_trim":
+            return None
+        return record
+
+    @app.get("/runs/<run_id>/review")
+    def padding_review(run_id: str) -> tuple[object, int] | str:
+        """Review a padding preview in the browser: proposal,
+        stills, clip. Same guards as starting a run -- the
+        preview files are library stills, so loopback-only and
+        never in demo mode."""
+        allowed, reason = _run_allowed(app)
+        if not allowed:
+            return jsonify({"error": reason}), 403
+        record = _padding_run(run_id)
+        if record is None:
+            return jsonify({"error": f"unknown padding run: {run_id}"}), 404
+        manifest = None
+        proposal_md = None
+        out_dir = Path(record.get("out_dir") or "")
+        manifest_path = out_dir / "padding_preview_manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(
+                    manifest_path.read_text(encoding="utf-8"))
+            except (OSError, ValueError):
+                manifest = None
+        proposal_path = out_dir / "proposal.md"
+        if proposal_path.is_file():
+            try:
+                proposal_md = proposal_path.read_text(encoding="utf-8")
+            except OSError:
+                proposal_md = None
+        return render_template_string(
+            REVIEW_TEMPLATE, run=record, manifest=manifest,
+            proposal_md=proposal_md)
+
+    @app.get("/runs/<run_id>/preview-file/<name>")
+    def padding_preview_file(run_id: str, name: str):
+        """Serve one preview artifact, allowlisted by name and
+        confined to the run's own output directory."""
+        allowed, reason = _run_allowed(app)
+        if not allowed:
+            return jsonify({"error": reason}), 403
+        record = _padding_run(run_id)
+        if record is None:
+            return jsonify({"error": f"unknown padding run: {run_id}"}), 404
+        if not re.fullmatch(
+                r"still_[0-9]+_(keep|drop|check)_t[0-9]+s[.]jpg"
+                r"|preview_clip[.]mkv|proposal[.]md"
+                r"|padding_preview_manifest[.]json", name):
+            return jsonify({"error": f"not a preview file: {name}"}), 404
+        out_dir = Path(record.get("out_dir") or "").resolve()
+        target = (out_dir / name).resolve()
+        if target.parent != out_dir or not target.is_file():
+            return jsonify({"error": f"not found: {name}"}), 404
+        return send_file(target)
 
     return app
 
