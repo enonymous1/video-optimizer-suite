@@ -93,7 +93,8 @@ def main() -> int:
               client.get("/runs").status_code == 200
               and "/api/run/scan" in body
               and "/api/run/stills" in body
-              and "/api/run/convert-dry-run" in body,
+              and "/api/run/convert-dry-run" in body
+              and "/api/run/padding-preview" in body,
               body[:200])
         check("queue page links to the runs page",
               "/runs" in client.get("/").get_data(as_text=True))
@@ -129,6 +130,24 @@ def main() -> int:
         check("dashboard smart stills finish done, 2 stills",
               rec["status"] == "done" and len(stills) == 2,
               f"{rec['status']} stills={[p.name for p in stills]}")
+
+        # 3b. Padding preview from the dashboard: preview only,
+        # proposal written, --apply-trim never in the argv.
+        resp = client.post("/api/run/padding-preview",
+                           data={"input": str(video),
+                                 "out_dir": str(root / "padpreview"),
+                                 "padding_min_seconds": "5"},
+                           headers=json_hdr)
+        check("padding preview POST starts (202)",
+              resp.status_code == 202, f"{resp.status_code}")
+        rec = _wait_done(client, resp.get_json()["id"])
+        check("dashboard padding preview finishes, proposal written",
+              rec["status"] == "done"
+              and (root / "padpreview" / "proposal.md").is_file(),
+              str(rec)[:300])
+        check("padding preview argv can never apply a trim",
+              any("padding_trim" in a for a in rec["argv"])
+              and "--apply-trim" not in rec["argv"], str(rec["argv"]))
 
         # 4. Convert dry-run starts (empty DB: nothing to do, exit 0).
         resp = client.post("/api/run/convert-dry-run",

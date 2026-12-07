@@ -1,5 +1,40 @@
 # Changelog
 
+## v2.9.0 — 2026-12-07: padding preview + proposed trim
+
+- New `video-padding-trim` (`video_optimizer/padding_trim.py`):
+  the preview/proposed-fix companion to `--padding-check`.
+  Default run re-checks the one file, proposes a cut **only**
+  from the black-AND-silent overlap to EOF (keeping
+  `--keep-seconds 2` of tail; black-only credits and
+  silence-only end cards propose nothing, with the reason
+  stated), and writes preview stills either side of the cut
+  (keep/drop), a stream-copied `preview_clip.mkv` spanning it,
+  `proposal.md` (exact trim command + exact go-ahead command),
+  and `padding_preview_manifest.json` into `--out-dir`.
+  Nothing is trimmed. `--dry-run` writes nothing at all.
+  `--cut-at <seconds|1:30|0:01:30>` overrides the detected cut.
+- `--apply-trim` is the explicit go-ahead, CLI-only: writes a
+  **new** file (`<stem>.trimmed<ext>` in `--out-dir`, or
+  `--trim-out`) by stream copy (`-map 0 -c copy`, no
+  re-encode), refuses an existing output without
+  `--overwrite`, refuses `--trim-out` equal to the input even
+  with `--overwrite`, and verifies the result's
+  duration/streams (warning if stream-copy packet boundaries
+  run >15s past the cut). The original is never modified;
+  replacing it stays a separate manual step.
+- Dashboard: Safe runs gains a **Padding preview** form
+  (`/api/run/padding-preview`, preview only — `--apply-trim`
+  joins the forbidden dashboard tokens, so a click can never
+  write the trimmed file); queue feature card updated (kept in
+  the frozen demo).
+- New `tests/test_padding_trim.py` (22 checks): proposal logic
+  (overlap / black-only / silence-only / credits-audio-kept /
+  manual cut), preview stills+clip with nothing trimmed,
+  dry-run writes nothing, apply writes+verifies a new file,
+  existing-output and input-as-output refusals. Dashboard-run
+  suite now 23 checks. CI runs eleven suites.
+
 ## v2.8.0 — 2026-12-06: trailing padding check (black + silence runs)
 
 - `video-scan --padding-check` finds long black and/or silent

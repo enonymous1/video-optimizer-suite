@@ -75,14 +75,16 @@ def main() -> int:
         check("frozen queue shows the feature cards",
               "video-scan --file" in index and "--files-from" in index
               and "video-stills --smart" in index and "--dedup" in index
-              and "--padding-check" in index)
+              and "--padding-check" in index
+              and "video-padding-trim" in index)
         check("frozen queue links the runs card to runs.html",
               'href="runs.html"' in index and 'href="/runs"' not in index)
 
         runs = (out / "runs.html").read_text(encoding="utf-8")
         check("frozen runs page keeps the run headings",
               "Safe runs" in runs and "Scan" in runs and "Stills" in runs
-              and "Convert preview" in runs)
+              and "Convert preview" in runs
+              and "Padding preview" in runs)
         check("frozen runs page has no live run forms left",
               "<form" not in runs and "/api/run" not in runs)
         check("frozen runs page says runs need the local dashboard",

@@ -40,6 +40,8 @@ Routes:
     POST /api/run/convert-dry-run
                           run hevc-convert --dry-run in background
     POST /api/run/stills  run video-stills (single/batch/compare) in bg
+    POST /api/run/padding-preview
+                          run video-padding-trim preview (never applies)
     GET /api/runs[/<id>]  run status + captured output (JSON)
 
 Safe actions (v2.7.0): the queue view stays read-only for the
@@ -146,7 +148,7 @@ form{margin:1rem 0}input,select{padding:.3rem}
 <div class="cards" id="features">
 <div class="card"><b>Scan one file or a batch</b><br><code>video-scan --file Movie.mkv</code> or <code>--files-from batch.txt</code> — no whole-directory scan needed (v2.5.0).</div>
 <div class="card"><b>Smart stills</b><br><code>video-stills --smart</code> keeps scene changes only; <code>--dedup</code> drops near-duplicates (v2.6.0).</div>
-<div class="card"><b>Trailing padding check</b><br><code>video-scan --padding-check</code> finds long black / silent runs, especially extra time after the credits (v2.8.0).</div>
+<div class="card"><b>Trailing padding check + preview</b><br><code>video-scan --padding-check</code> finds long black / silent runs after the credits (v2.8.0); <code>video-padding-trim</code> previews the proposed cut with stills/clip before any trim (v2.9.0).</div>
 <div class="card"><b>Run from here</b><br><a href="/runs">Safe runs</a> — scan, stills, and a convert dry-run. Loopback-only, never a real encode or replace.</div>
 </div>
 <div id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
@@ -266,6 +268,17 @@ encodes nothing — a real convert is still a CLI decision.</p>
 <label>Max stills (smart/dedup) <input name="max_stills" placeholder="12"></label>
 <label>Min gap in seconds (smart/dedup) <input name="min_gap" placeholder="5"></label>
 <button>Run stills</button></form></div></section>
+<section id="run-padding-preview"><div class="card"><h2>Padding preview (proposed trim, preview only)</h2>
+<p>Checks one file for trailing black / silent padding and
+writes preview stills, a short clip spanning the proposed cut,
+and a proposal with the exact trim command. It trims nothing —
+applying the trim is a CLI decision (<code>--apply-trim</code>).</p>
+<form method="post" action="/api/run/padding-preview">
+<label>Video <input name="input" placeholder="F:\\Movies\\Stargate (1994).mkv"></label>
+<label>Preview output directory <input name="out_dir" value="padding-preview" required></label>
+<label>Min overlap to propose a trim (seconds) <input name="padding_min_seconds" placeholder="30"></label>
+<label>Preview window either side (seconds) <input name="preview_seconds" placeholder="30"></label>
+<button>Run padding preview</button></form></div></section>
 <h2>Run history</h2>
 {% for r in runs %}<div class="card"><b>{{ r.id }}</b> — {{ r.kind }} — <b>{{ r.status }}</b>
 {% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}<br>
@@ -288,7 +301,7 @@ encodes nothing — a real convert is still a CLI decision.</p>
 # future allowlist slip still cannot smuggle a destructive flag in.
 _FORBIDDEN_TOKENS = {
     "--replace", "--yes", "--purge-backup", "--remove-converted",
-    "--no-skip-done", "--overwrite",
+    "--no-skip-done", "--overwrite", "--apply-trim",
 }
 _LOOPBACK_HOSTS = {"127.0.0.1", "::1", "localhost", "127.0.0.2"}
 
@@ -567,6 +580,42 @@ def _build_stills_argv(form) -> tuple[list[str] | None, str | None]:
     return argv, _reject_forbidden(argv)
 
 
+def _build_padding_preview_argv(form) -> tuple[list[str] | None, str | None]:
+    """Allowlisted video-padding-trim PREVIEW argv from the run form.
+
+    Preview only, by construction: --apply-trim is not in the
+    allowlist and is also a forbidden token, so a dashboard click
+    can generate stills/clip/proposal but can never write the
+    trimmed file. Applying stays CLI-only.
+    """
+    err = _validate_path(form.get("input") or "", must_exist=True)
+    if err:
+        return None, err
+    out_dir = (form.get("out_dir") or "").strip()
+    err = _validate_path(out_dir)
+    if err:
+        return None, f"out_dir: {err}"
+    argv = [sys.executable, "-m", "video_optimizer.padding_trim",
+            "--file", form["input"].strip(), "--out-dir", out_dir]
+    for field, flag, lo, hi in (
+            ("padding_min_seconds", "--padding-min-seconds", 0, None),
+            ("preview_seconds", "--preview-seconds", 5, 120)):
+        raw = (form.get(field) or "").strip()
+        if not raw:
+            continue
+        try:
+            value = float(raw)
+        except ValueError:
+            return None, f"{flag} must be a number"
+        if value <= lo or (hi is not None and value > hi):
+            return None, f"{flag} out of range: {value}"
+        argv += [flag, str(value)]
+        if flag == "--padding-min-seconds" and value < 5:
+            # Detect threshold must not exceed the flag threshold.
+            argv += ["--padding-detect-seconds", str(value)]
+    return argv, _reject_forbidden(argv)
+
+
 def _connect(db_path: Path) -> sqlite3.Connection:
     # 30 s, not SQLite's 5 s default: the converter holds write locks
     # for whole encodes, and a dashboard query timing out mid-encode
@@ -820,6 +869,11 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
     @app.post("/api/run/stills")
     def run_stills() -> tuple[object, int]:
         return _run_post(lambda form, _db: _build_stills_argv(form))
+
+    @app.post("/api/run/padding-preview")
+    def run_padding_preview() -> tuple[object, int]:
+        return _run_post(
+            lambda form, _db: _build_padding_preview_argv(form))
 
     @app.get("/api/runs")
     def api_runs() -> object:
