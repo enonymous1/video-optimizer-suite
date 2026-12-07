@@ -149,6 +149,7 @@ form{margin:1rem 0}input,select{padding:.3rem}
 </style></head><body>
 <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">HEVC Pipeline Queue</h1>""" + THEME_PICKER_HTML + """</div>
 {% if demo %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — sample data, read-only. This is not your library: run without <code>--demo</code> to see your own state DB.</p>{% endif %}
+{% if db_notice %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>No state DB yet</b> — {{ db_notice|e }} The queue below is empty until then, but <a href="/runs">Safe runs</a> (scan, stills, padding preview) work without it.</p>{% endif %}
 <div class="cards" id="features">
 <div class="card"><b>Scan one file or a batch</b><br><code>video-scan --file Movie.mkv</code> or <code>--files-from batch.txt</code> — no whole-directory scan needed (v2.5.0).</div>
 <div class="card"><b>Smart stills</b><br><code>video-stills --smart</code> keeps scene changes only; <code>--dedup</code> drops near-duplicates (v2.6.0).</div>
@@ -302,6 +303,20 @@ no need to dig through the output folder.</p></div></section>
 </body></html>
 """
 
+
+ERROR_TEMPLATE = """
+<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HEVC Pipeline</title>
+""" + THEME_INIT_SCRIPT + THEME_CSS + """
+<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}</style>
+</head><body>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">HEVC Pipeline</h1>""" + THEME_PICKER_HTML + """</div>
+<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem">{{ message|e }}</p>
+<p><a href="/">Queue</a> · <a href="/runs">Safe runs</a> (scan, stills, padding preview — these work without the state DB)</p>
+""" + THEME_PICKER_SCRIPT + """
+</body></html>
+"""
 
 REVIEW_TEMPLATE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
@@ -739,14 +754,33 @@ def _build_padding_preview_argv(form) -> tuple[list[str] | None, str | None]:
 
 
 def _connect(db_path: Path) -> sqlite3.Connection:
-    # 30 s, not SQLite's 5 s default: the converter holds write locks
-    # for whole encodes, and a dashboard query timing out mid-encode
-    # is the most common 500 this view produces. A busy database
-    # still surfaces as a 503 (see the error handler in create_app),
-    # not a stack trace.
-    conn = sqlite3.connect(str(db_path), timeout=30)
+    # Read-only: the queue view never writes the state DB, and
+    # mode=ro means a missing DB raises instead of sqlite silently
+    # creating an empty file that then fails every query with
+    # "no such table" (misreported as "database is busy" until
+    # v2.9.4 -- the fresh-extract landing page).
+    # 30 s timeout, not SQLite's 5 s default: the converter holds
+    # write locks for whole encodes. A genuinely busy database
+    # surfaces as a themed 503 (see create_app), not a stack trace.
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    conn = sqlite3.connect(uri, timeout=30, uri=True)
     conn.row_factory = sqlite3.Row
     return conn
+
+
+_EMPTY_SUMMARY = {"by_status": {}, "total_files": 0, "total_gb": 0,
+                  "total_saved_gb": 0}
+
+
+def _db_error_kind(exc: Exception) -> str:
+    """Classify a sqlite OperationalError: 'busy' (locked, retry),
+    'missing' (no DB / not initialized yet), or 'other'."""
+    msg = str(exc).lower()
+    if "locked" in msg or "busy" in msg:
+        return "busy"
+    if "no such table" in msg or "unable to open" in msg:
+        return "missing"
+    return "other"
 
 
 def _summary(conn: sqlite3.Connection) -> dict:
@@ -870,10 +904,26 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
     app.config["DB_PATH"] = Path(db_path)
     app.config["DEMO"] = demo
 
+    def _missing_db_notice() -> str:
+        return (f"no initialized state DB at "
+                f"{app.config['DB_PATH']} yet (run the pipeline or "
+                f"point --db at your existing state.db; "
+                f"--demo shows sample data).")
+
     @app.errorhandler(sqlite3.OperationalError)
-    def _db_busy(_exc: Exception) -> tuple[str, int]:
-        return ("Database is busy (the converter holds the write lock); "
-                "wait a moment and refresh."), 503
+    def _db_error(exc: Exception) -> tuple[str, int]:
+        # Only a lock is "busy". Missing/empty DBs are handled in
+        # the routes below; anything else shows its real message
+        # instead of a refresh-forever busy page.
+        if _db_error_kind(exc) == "busy":
+            message = ("Database is busy (the converter holds the "
+                       "write lock); wait a moment and refresh.")
+        elif _db_error_kind(exc) == "missing":
+            message = _missing_db_notice()
+        else:
+            message = f"Database error: {exc}"
+        return render_template_string(
+            ERROR_TEMPLATE, message=message), 503
 
     @app.get("/")
     def index() -> str:
@@ -881,61 +931,92 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
         candidate = request.args.get("candidate", "")
         source_kind = request.args.get("source_kind", "")
         q = request.args.get("q", "")
-        conn = _connect(app.config["DB_PATH"])
+        db_notice = ""
         try:
-            statuses = [r[0] for r in conn.execute(
-                "SELECT DISTINCT status FROM files ORDER BY status")]
-            candidates = [r[0] for r in conn.execute(
-                "SELECT DISTINCT candidate FROM files WHERE candidate IS NOT NULL"
-                " ORDER BY candidate")]
-            source_kinds = ([r[0] for r in conn.execute(
-                "SELECT DISTINCT source_kind FROM files "
-                "WHERE source_kind IS NOT NULL ORDER BY source_kind")]
-                if _has_column(conn, "source_kind") else [])
-            s = _summary(conn)
-            rows = _queue(conn, status, candidate, q, source_kind=source_kind)
-            summary_html = render_template_string(SUMMARY_TEMPLATE, s=s)
-            return render_template_string(
-                BASE_TEMPLATE, summary_html=summary_html, rows=rows, s=s,
-                statuses=statuses, candidates=candidates,
-                source_kinds=source_kinds,
-                status=status, candidate=candidate,
-                source_kind=source_kind, q=q,
-                demo=app.config["DEMO"])
-        finally:
-            conn.close()
+            conn = _connect(app.config["DB_PATH"])
+            try:
+                statuses = [r[0] for r in conn.execute(
+                    "SELECT DISTINCT status FROM files ORDER BY status")]
+                candidates = [r[0] for r in conn.execute(
+                    "SELECT DISTINCT candidate FROM files "
+                    "WHERE candidate IS NOT NULL ORDER BY candidate")]
+                source_kinds = ([r[0] for r in conn.execute(
+                    "SELECT DISTINCT source_kind FROM files "
+                    "WHERE source_kind IS NOT NULL ORDER BY source_kind")]
+                    if _has_column(conn, "source_kind") else [])
+                s = _summary(conn)
+                rows = _queue(conn, status, candidate, q,
+                              source_kind=source_kind)
+            finally:
+                conn.close()
+        except sqlite3.OperationalError as exc:
+            if _db_error_kind(exc) != "missing":
+                raise
+            statuses, candidates, source_kinds, rows = [], [], [], []
+            s = dict(_EMPTY_SUMMARY)
+            db_notice = _missing_db_notice()
+        summary_html = render_template_string(SUMMARY_TEMPLATE, s=s)
+        return render_template_string(
+            BASE_TEMPLATE, summary_html=summary_html, rows=rows, s=s,
+            statuses=statuses, candidates=candidates,
+            source_kinds=source_kinds,
+            status=status, candidate=candidate,
+            source_kind=source_kind, q=q,
+            demo=app.config["DEMO"], db_notice=db_notice)
 
     @app.get("/api/summary")
     def api_summary() -> object:
-        conn = _connect(app.config["DB_PATH"])
         try:
-            return jsonify(_summary(conn))
-        finally:
-            conn.close()
+            conn = _connect(app.config["DB_PATH"])
+            try:
+                return jsonify(_summary(conn))
+            finally:
+                conn.close()
+        except sqlite3.OperationalError as exc:
+            if _db_error_kind(exc) != "missing":
+                raise
+            return jsonify(dict(_EMPTY_SUMMARY))
 
     @app.get("/api/summary-html")
     def api_summary_html() -> str:
-        conn = _connect(app.config["DB_PATH"])
         try:
-            return render_template_string(SUMMARY_TEMPLATE, s=_summary(conn))
-        finally:
-            conn.close()
+            conn = _connect(app.config["DB_PATH"])
+            try:
+                s = _summary(conn)
+            finally:
+                conn.close()
+        except sqlite3.OperationalError as exc:
+            if _db_error_kind(exc) != "missing":
+                raise
+            s = dict(_EMPTY_SUMMARY)
+        return render_template_string(SUMMARY_TEMPLATE, s=s)
 
     @app.get("/api/queue")
     def api_queue() -> object:
-        conn = _connect(app.config["DB_PATH"])
         try:
-            return jsonify(_queue(conn, request.args.get("status", ""),
-                                  request.args.get("candidate", ""),
-                                  request.args.get("q", ""),
-                                  source_kind=request.args.get("source_kind", "")))
-        finally:
-            conn.close()
+            conn = _connect(app.config["DB_PATH"])
+            try:
+                return jsonify(_queue(
+                    conn, request.args.get("status", ""),
+                    request.args.get("candidate", ""),
+                    request.args.get("q", ""),
+                    source_kind=request.args.get("source_kind", "")))
+            finally:
+                conn.close()
+        except sqlite3.OperationalError as exc:
+            if _db_error_kind(exc) != "missing":
+                raise
+            return jsonify([])
 
     @app.get("/file")
     def file_detail() -> str:
         path = request.args.get("path", "")
-        conn = _connect(app.config["DB_PATH"])
+        try:
+            conn = _connect(app.config["DB_PATH"])
+        except sqlite3.OperationalError as exc:
+            if _db_error_kind(exc) != "missing":
+                raise
+            return "No state DB yet — nothing to show.", 404
         try:
             row = conn.execute("SELECT * FROM files WHERE path = ?",
                                (path,)).fetchone()
@@ -1103,8 +1184,9 @@ def main() -> int:
     db_path = args.db if args.db is not None else Path("state.db")
     if not db_path.is_file():
         print(f"NOTE: state DB not found yet: {db_path} "
-              f"(run video-pipeline or video-state import first; "
-              f"the dashboard will show empty tables until then.)")
+              f"(the queue page will say so and show empty; "
+              f"Safe runs at /runs work without it. Point --db "
+              f"at your existing state.db for the real queue.)")
     app = create_app(db_path)
     app.run(host=args.host, port=args.port)
     return 0

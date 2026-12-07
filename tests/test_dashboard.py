@@ -145,6 +145,40 @@ def main() -> int:
               "THEME_PICKER_HTML" not in body
               and "THEME_PICKER_SCRIPT" not in body)
 
+    # Missing/empty DB (fresh extract, --db state.db with no
+    # state.db yet): landing page explains, never claims "busy",
+    # creates no empty DB file, and Safe runs still work.
+    with tempfile.TemporaryDirectory() as td:
+        missing = Path(td) / "state.db"
+        app = create_app(missing)
+        app.testing = True
+        client = app.test_client()
+        resp = client.get("/")
+        body = resp.get_data(as_text=True)
+        check("missing DB landing page explains, not busy",
+              resp.status_code == 200
+              and "No state DB yet" in body
+              and "Database is busy" not in body
+              and "Safe runs" in body, f"{resp.status_code}")
+        check("missing DB is not created by viewing the dashboard",
+              not missing.exists())
+        check("missing DB api queue/summary are empty, not 503",
+              client.get("/api/queue").get_json() == []
+              and client.get("/api/summary").get_json()["total_files"] == 0)
+        check("missing DB still serves Safe runs",
+              client.get("/runs").status_code == 200)
+        empty = Path(td) / "empty.db"
+        empty.touch()
+        eclient = create_app(empty).test_client()
+        check("empty DB file landing page explains, not busy",
+              "No state DB yet" in eclient.get("/").get_data(as_text=True))
+        from video_optimizer.dashboard import _db_error_kind
+        check("db error kinds: locked=busy, no table=missing",
+              _db_error_kind(Exception("database is locked")) == "busy"
+              and _db_error_kind(Exception("no such table: files"))
+              == "missing"
+              and _db_error_kind(Exception("disk I/O error")) == "other")
+
     print(f"\n{len(failures)} failure(s)" if failures else "\nAll dashboard checks passed.")
     return 1 if failures else 0
 

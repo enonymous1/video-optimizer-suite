@@ -1,5 +1,28 @@
 # Changelog
 
+## v2.9.4 — 2026-12-07: dashboard landing page without a state DB
+
+- Fixed the fresh-extract landing page: with no `state.db`
+  yet, `/` said "Database is busy (the converter holds the
+  write lock); wait a moment and refresh" forever. Cause:
+  sqlite silently created an empty DB file, every query
+  failed with "no such table", and the error handler labelled
+  every OperationalError as busy.
+- The dashboard now connects read-only (`mode=ro`, so viewing
+  never creates an empty DB), classifies DB errors
+  (locked = busy, no-table/unable-to-open = missing, other =
+  shown as-is), and renders the queue page with a "No state
+  DB yet" banner + empty queue instead of an error. Safe
+  runs work without the DB and the banner links there.
+  `/api/queue` / `/api/summary` return empty structures;
+  a genuinely locked DB gets a themed 503 page with Queue /
+  Safe runs links instead of bare text.
+- Startup NOTE for a missing DB now says what actually
+  happens and how to point `--db` at the real file.
+- Tests: dashboard suite 22 checks (missing DB landing,
+  no file created, empty APIs, Safe runs served, empty-file
+  DB, error classification). Twelve suites pass.
+
 ## v2.9.3 — 2026-12-07: trigger + review padding preview in the dashboard
 
 - **Review page:** each padding-preview run in the Safe runs
