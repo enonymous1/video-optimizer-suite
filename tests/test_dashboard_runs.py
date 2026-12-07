@@ -100,6 +100,13 @@ def main() -> int:
               "/runs" in client.get("/").get_data(as_text=True))
         check("scan form has the padding-check checkbox",
               'name="padding_check"' in body)
+        check("runs page has command nav pills + tab sections",
+              all(f'data-run-tab="{s}"' in body for s in (
+                  "run-scan", "run-convert", "run-stills",
+                  "run-padding-preview"))
+              and 'href="#run-history"' in body
+              and 'id="run-history"' in body
+              and 'class="run-form"' in body)
 
         # 2. Scan a single file from the dashboard: runs, writes a report.
         resp = client.post("/api/run/scan",
@@ -274,9 +281,9 @@ def main() -> int:
         resp = client.post("/api/run/scan",
                            data={"target": "file", "files": str(video),
                                  "out_dir": str(root / "reports2")})
-        check("form POST redirects to /runs",
+        check("form POST redirects to run history",
               resp.status_code == 303
-              and resp.headers.get("Location") == "/runs",
+              and resp.headers.get("Location") == "/runs#run-history",
               f"{resp.status_code} {resp.headers.get('Location')}")
 
         # 8. Non-loopback remote address is refused, nothing started.

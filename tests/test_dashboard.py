@@ -123,11 +123,16 @@ def main() -> int:
         check("non-demo page has no Demo mode banner",
               "Demo mode" not in
               plain_app.test_client().get("/").get_data(as_text=True))
-        # Theme (v2.4.3): picker + OS default + stored preference.
-        check("queue page has Auto/Light/Dark theme picker",
+        # Theme: AdminLTE-style menu (v2.9.5) -- icon button,
+        # Light/Dark/Auto options, checkmark on the active mode,
+        # Auto default following the OS.
+        check("queue page has Light/Dark/Auto theme menu",
               'id="theme-picker"' in body
-              and all(f'value="{v}"' in body
-                      for v in ("auto", "light", "dark")))
+              and all(f'data-theme-option="{v}"' in body
+                      for v in ("light", "dark", "auto"))
+              and 'data-theme-option="auto"' in body
+              and "theme-check" in body
+              and "<svg" in body)
         check("theme CSS follows OS by default, stored choice wins",
               "prefers-color-scheme" in body
               and '[data-theme="dark"]' in body

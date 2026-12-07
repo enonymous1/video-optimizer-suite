@@ -1,5 +1,32 @@
 # Changelog
 
+## v2.9.5 — 2026-12-07: Safe runs organization + AdminLTE theme menu
+
+- **Safe runs is no longer one long list:** sticky command
+  nav pills (Scan / Convert preview / Stills / Padding
+  preview / Run history) act as tabs — one form at a time,
+  hash deep-links (`#run-padding-preview` from the queue
+  card, `#run-history` after submitting) land on the right
+  place, and without JS every form still shows stacked with
+  the pills as plain anchors. Forms lay out two-column on
+  wide screens (textareas/checkboxes full width), each
+  command gets a one-line description, and run output
+  blocks cap their height with scrolling.
+- **Theme control matches the AdminLTE standard:** icon
+  button (sun / moon / half-circle) opening a Light / Dark /
+  Auto dropdown with a checkmark on the active mode. Auto
+  is the default and follows the OS; the stored value is
+  the mode, so Auto keeps following later OS changes.
+  Applies to every dashboard page (queue, detail, runs,
+  review, error) since they share the picker.
+- Freeze form-stripping updated for the classed run forms;
+  frozen `runs.html` keeps nav, headings, and descriptions
+  with no live forms.
+- Tests: dashboard 22, dashboard-run 35 (nav pills/tabs,
+  history redirect), freeze 19; twelve suites pass. Tab +
+  theme menu also verified live in headless Chromium
+  (switching, checkmark, stored mode, light apply).
+
 ## v2.9.4 — 2026-12-07: dashboard landing page without a state DB
 
 - Fixed the fresh-extract landing page: with no `state.db`

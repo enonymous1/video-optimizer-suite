@@ -104,6 +104,18 @@ THEME_CSS = """<style>
 body{background:var(--bg);color:var(--fg)}
 a{color:var(--link)}
 input,select,button{background:var(--input-bg);color:var(--fg);border:1px solid var(--border)}
+/* AdminLTE-style theme menu: icon button + Light/Dark/Auto
+   dropdown, checkmark on the active mode (standing standard
+   2026-12-07). Auto is the default and follows the OS. */
+.theme-menu{position:relative;display:inline-block}
+.theme-menu>button{display:inline-flex;align-items:center;gap:.4rem;padding:.35rem .6rem;border-radius:6px;cursor:pointer}
+.theme-menu svg{width:16px;height:16px;flex:none}
+.theme-menu-list{position:absolute;right:0;top:calc(100% + 4px);z-index:20;min-width:150px;background:var(--card);border:1px solid var(--border);border-radius:8px;padding:.3rem;box-shadow:0 6px 24px rgba(0,0,0,.25)}
+.theme-menu-list[hidden]{display:none}
+.theme-menu-list button{display:flex;align-items:center;gap:.5rem;width:100%;padding:.4rem .5rem;border:none;background:transparent;border-radius:6px;cursor:pointer;text-align:left}
+.theme-menu-list button:hover{background:var(--pre-bg)}
+.theme-check{margin-left:auto;visibility:hidden}
+.theme-menu-list button[aria-checked="true"] .theme-check{visibility:visible}
 </style>"""
 
 # Pre-paint: runs in <head> before anything renders, so a saved
@@ -115,22 +127,72 @@ try{var _t=localStorage.getItem('hevc-theme')||'auto';
 if(_t==='light'||_t==='dark'){document.documentElement.setAttribute('data-theme',_t);}}catch(e){}
 </script>"""
 
-THEME_PICKER_HTML = """<span><label for="theme-picker">Theme</label>
-<select id="theme-picker" aria-label="Color theme">
-<option value="auto">Auto</option><option value="light">Light</option>
-<option value="dark">Dark</option></select></span>"""
+_ICON_SUN = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+             'stroke-width="2" stroke-linecap="round" aria-hidden="true">'
+             '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2'
+             'M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2'
+             'M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/></svg>')
+_ICON_MOON = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+              'stroke-width="2" stroke-linecap="round" '
+              'stroke-linejoin="round" aria-hidden="true">'
+              '<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/></svg>')
+_ICON_AUTO = ('<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" '
+              'stroke-width="2" aria-hidden="true">'
+              '<circle cx="12" cy="12" r="9"/>'
+              '<path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" '
+              'stroke="none"/></svg>')
 
-# Wires the picker and syncs its value on load (the head script
-# cannot — the <select> does not exist yet when it runs).
+THEME_PICKER_HTML = (
+    '<span class="theme-menu">'
+    '<button type="button" id="theme-picker" aria-haspopup="menu" '
+    'aria-expanded="false" aria-label="Color theme">'
+    '<span id="theme-picker-icon">' + _ICON_AUTO + '</span>'
+    '<span id="theme-picker-label">Auto</span>'
+    '<span aria-hidden="true">&#9662;</span></button>'
+    '<span class="theme-menu-list" id="theme-menu-list" role="menu" hidden>'
+    '<button type="button" role="menuitemradio" aria-checked="false" '
+    'data-theme-option="light">' + _ICON_SUN +
+    'Light<span class="theme-check" aria-hidden="true">&#10003;</span></button>'
+    '<button type="button" role="menuitemradio" aria-checked="false" '
+    'data-theme-option="dark">' + _ICON_MOON +
+    'Dark<span class="theme-check" aria-hidden="true">&#10003;</span></button>'
+    '<button type="button" role="menuitemradio" aria-checked="true" '
+    'data-theme-option="auto">' + _ICON_AUTO +
+    'Auto<span class="theme-check" aria-hidden="true">&#10003;</span></button>'
+    '</span></span>')
+
+# Wires the theme menu and syncs it on load (the head script
+# cannot — the button does not exist yet when it runs). The
+# stored value is the MODE (light/dark/auto), never the
+# resolved theme, so Auto keeps following the OS. Icon markup
+# is cloned from the menu options, so it lives in one place.
 THEME_PICKER_SCRIPT = """<script>
 (function(){var KEY='hevc-theme';
+var btn=document.getElementById('theme-picker');
+var list=document.getElementById('theme-menu-list');
+if(!btn||!list){return;}
+var options=list.querySelectorAll('[data-theme-option]');
 function apply(v){var r=document.documentElement;
 if(v==='light'||v==='dark'){r.setAttribute('data-theme',v);}
-else{r.removeAttribute('data-theme');}
-var s=document.getElementById('theme-picker');if(s){s.value=v||'auto';}}
-var sel=document.getElementById('theme-picker');
-if(sel){sel.addEventListener('change',function(){var v=sel.value;
-try{localStorage.setItem(KEY,v);}catch(e){}apply(v);});}
+else{r.removeAttribute('data-theme');v='auto';}
+options.forEach(function(o){var active=o.getAttribute('data-theme-option')===v;
+o.setAttribute('aria-checked',active?'true':'false');
+if(active){document.getElementById('theme-picker-icon').innerHTML=
+o.querySelector('svg').outerHTML;
+document.getElementById('theme-picker-label').textContent=
+o.textContent.replace('✓','').trim();}});}
+function close(){list.hidden=true;btn.setAttribute('aria-expanded','false');}
+btn.addEventListener('click',function(e){e.stopPropagation();
+var open=list.hidden;list.hidden=!open;
+btn.setAttribute('aria-expanded',open?'true':'false');});
+options.forEach(function(o){o.addEventListener('click',function(){
+var v=o.getAttribute('data-theme-option');
+try{localStorage.setItem(KEY,v);}catch(e){}
+apply(v);close();});});
+document.addEventListener('click',function(e){
+if(!list.hidden&&!list.contains(e.target)){close();}});
+document.addEventListener('keydown',function(e){
+if(e.key==='Escape'){close();}});
 try{apply(localStorage.getItem(KEY)||'auto');}catch(e){apply('auto');}
 })();
 </script>"""
@@ -213,16 +275,40 @@ RUNS_TEMPLATE = """
 body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
 .card{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:1rem;margin:1rem 0}
 label{display:block;margin:.5rem 0 .2rem}input,select,textarea{padding:.3rem;width:100%;box-sizing:border-box}
-button{padding:.4rem 1rem;margin-top:.5rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto}
+button{padding:.4rem 1rem;margin-top:.5rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto;max-height:320px}
+/* Command nav: one pill per script + history. With JS, pills
+   act as tabs (one form at a time, hash deep-links like
+   #run-padding-preview still land on the right form); without
+   JS every form shows, stacked, and pills are plain anchors. */
+.run-nav{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0;position:sticky;top:0;background:var(--bg);padding:.5rem 0;z-index:10}
+.run-nav a{border:1px solid var(--border);border-radius:999px;padding:.35rem .8rem;text-decoration:none;color:var(--fg);background:var(--card)}
+.run-nav a[aria-current="true"]{background:var(--link);color:var(--bg);border-color:var(--link);font-weight:600}
+@media (min-width:700px){
+form.run-form{display:grid;grid-template-columns:1fr 1fr;gap:.6rem 1rem;align-items:end}
+form.run-form label{margin:0}
+form.run-form label:has(textarea),form.run-form label:has(input[type="checkbox"]){grid-column:1/-1}
+form.run-form button{justify-self:start;margin-top:0}
+}
 </style></head><body>
 <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/">← Queue</a></p>""" + THEME_PICKER_HTML + """</div>
 <h1>Safe runs</h1>
 <p>Start the safe scripts from here. Loopback-only, and never a
-real encode, swap, or replace — those stay CLI-only. Each run
-shows its exact command and captured output below.</p>
+real encode, swap, or replace — those stay CLI-only. Pick a
+command; each run shows its exact command and live output in
+the history below.</p>
 {% if demo %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — runs are disabled here. Run the dashboard without <code>--demo</code> to start real runs.</p>{% endif %}
+<nav class="run-nav" aria-label="Safe run commands">
+<a href="#run-scan" data-run-tab="run-scan">Scan</a>
+<a href="#run-convert" data-run-tab="run-convert">Convert preview</a>
+<a href="#run-stills" data-run-tab="run-stills">Stills</a>
+<a href="#run-padding-preview" data-run-tab="run-padding-preview">Padding preview</a>
+<a href="#run-history">Run history</a>
+</nav>
 <section id="run-scan"><div class="card"><h2>Scan</h2>
-<form method="post" action="/api/run/scan">
+<p>Probe a directory, file(s), or batch list: codecs, tracks,
+bloat flags, estimated HEVC savings, optional black-bar and
+trailing-padding checks. Writes a report, changes nothing.</p>
+<form class="run-form" method="post" action="/api/run/scan">
 <label>Target <select name="target">
 <option value="dir">Directory (whole directory)</option>
 <option value="file">File(s) — one per line</option>
@@ -240,7 +326,7 @@ shows its exact command and captured output below.</p>
 <section id="run-convert"><div class="card"><h2>Convert preview (dry-run only)</h2>
 <p>Lists what <i>would</i> convert, with estimated savings. It
 encodes nothing — a real convert is still a CLI decision.</p>
-<form method="post" action="/api/run/convert-dry-run">
+<form class="run-form" method="post" action="/api/run/convert-dry-run">
 <label>Priority <select name="priority">
 <option value="high">high</option><option value="medium">medium</option>
 <option value="low">low</option><option value="all">all</option>
@@ -252,7 +338,9 @@ encodes nothing — a real convert is still a CLI decision.</p>
 <label>CRF / CQ <input name="crf" value="20"></label>
 <button>Preview convert</button></form></div></section>
 <section id="run-stills"><div class="card"><h2>Stills</h2>
-<form method="post" action="/api/run/stills">
+<p>Capture screenshots — smart scene-change or dedup
+selection, evenly spaced, or compare original vs converted.</p>
+<form class="run-form" method="post" action="/api/run/stills">
 <label>Mode <select name="mode">
 <option value="single">Single video</option><option value="batch">Batch (one file per line)</option><option value="compare">Compare original vs converted</option>
 </select></label>
@@ -278,7 +366,7 @@ encodes nothing — a real convert is still a CLI decision.</p>
 writes preview stills, a short clip spanning the proposed cut,
 and a proposal with the exact trim command. It trims nothing —
 applying the trim is a CLI decision (<code>--apply-trim</code>).</p>
-<form method="post" action="/api/run/padding-preview">
+<form class="run-form" method="post" action="/api/run/padding-preview">
 <label>Video <input name="input" placeholder="F:\\Movies\\Stargate (1994).mkv"></label>
 <label>Preview output directory <input name="out_dir" value="padding-preview" required></label>
 <label>Min overlap to propose a trim (seconds) <input name="padding_min_seconds" placeholder="30"></label>
@@ -289,7 +377,7 @@ applying the trim is a CLI decision (<code>--apply-trim</code>).</p>
 <p>When it finishes, use <b>Review preview</b> in the run
 history below to see the proposal, stills, and clip here —
 no need to dig through the output folder.</p></div></section>
-<h2>Run history</h2>
+<h2 id="run-history">Run history</h2>
 {% for r in runs %}<div class="card"><b>{{ r.id }}</b> — {{ r.kind }} — <b>{{ r.status }}</b>
 {% if r.exit_code is not none %} (exit {{ r.exit_code }}){% endif %}
 {% if r.kind == 'padding_trim' %} · <a href="/runs/{{ r.id }}/review">Review preview</a>{% endif %}<br>
@@ -297,6 +385,22 @@ no need to dig through the output folder.</p></div></section>
 {% if r.output %}<pre>{{ r.output|e }}</pre>{% endif %}
 {% if r.error %}<p>{{ r.error|e }}</p>{% endif %}</div>
 {% else %}<p>No runs yet in this dashboard session.</p>{% endfor %}
+<script>
+(function(){var tabs=document.querySelectorAll('[data-run-tab]');
+if(!tabs.length){return;}
+function show(id){var found=false;
+tabs.forEach(function(a){var on=a.getAttribute('data-run-tab')===id;
+a.setAttribute('aria-current',on?'true':'false');
+var sec=document.getElementById(a.getAttribute('data-run-tab'));
+if(sec){sec.hidden=!on;if(on){found=true;}}});
+return found;}
+function fromHash(){var id=(location.hash||'').slice(1);
+if(!show(id)){show('run-scan');}}
+tabs.forEach(function(a){a.addEventListener('click',function(){
+show(a.getAttribute('data-run-tab'));});});
+window.addEventListener('hashchange',fromHash);
+fromHash();})();
+</script>
 {% if runs and runs[0].status == 'running' %}<script>setTimeout(function(){location.reload();}, 3000);</script>
 <p>Latest run is still running — this page refreshes every 3 seconds; its output (including padding-check percent) streams in above.</p>{% endif %}
 """ + THEME_PICKER_SCRIPT + """
@@ -1063,7 +1167,7 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
         if request.accept_mimetypes.best == "application/json":
             return jsonify(record), 202
         from flask import redirect
-        return redirect("/runs", code=303), 303
+        return redirect("/runs#run-history", code=303), 303
 
     @app.post("/api/run/scan")
     def run_scan() -> tuple[object, int]:

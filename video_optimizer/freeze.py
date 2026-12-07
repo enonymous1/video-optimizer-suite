@@ -156,7 +156,7 @@ def freeze(out_dir: Path) -> list[Path]:
             # run form (its POST would 404 and runs are loopback-only
             # anyway) and say so, keeping the headings/labels so the
             # page still shows what the local panel offers.
-            html = re.sub(r"<form method=\"post\".*?</form>",
+            html = re.sub(r"<form[^>]*method=\"post\".*?</form>",
                           "<p><i>Run form — needs the local dashboard "
                           "(<code>video-dashboard</code>, no "
                           "<code>--demo</code>). Runs are loopback-only "
