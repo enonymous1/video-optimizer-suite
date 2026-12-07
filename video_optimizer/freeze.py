@@ -142,13 +142,16 @@ def freeze(out_dir: Path) -> list[Path]:
                 html)
             html = re.sub(r'href="/api/queue[^"]*"',
                           'href="api/queue.json"', html)
-            # The feature card links to the local-only runs page.
+            # Top nav + feature card link to the local-only runs page.
             html = html.replace('href="/runs#', 'href="runs.html#')
             html = html.replace('href="/runs"', 'href="runs.html"')
+            html = html.replace('href="/"', 'href="index.html"')
             return html
 
         def rewrite_detail(html: str) -> str:
-            # The detail page's only server link is "← Queue".
+            # Server links: back to Queue, top nav to Safe runs.
+            html = html.replace('href="/runs#', 'href="../runs.html#')
+            html = html.replace('href="/runs"', 'href="../runs.html"')
             return html.replace('href="/"', 'href="../index.html"')
 
         def rewrite_runs(html: str) -> str:
@@ -163,6 +166,8 @@ def freeze(out_dir: Path) -> list[Path]:
                           "and never start a real encode or replace.</i></p>",
                           html, flags=re.DOTALL)
             html = html.replace('href="/"', 'href="index.html"')
+            html = html.replace('href="/runs#', 'href="runs.html#')
+            html = html.replace('href="/runs"', 'href="runs.html"')
             html = html.replace('action="/api/run/scan"', '')
             return html
 

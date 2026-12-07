@@ -1,5 +1,24 @@
 # Changelog
 
+## v2.9.7 — 2026-12-07: Video Optimizer Suite name, top nav, card grid
+
+- The dashboard is **Video Optimizer Suite** everywhere (page
+  titles and headings), replacing "HEVC Pipeline Queue" /
+  "HEVC Pipeline" — HEVC is one thing it does, not the name.
+- Top navigation on every page (Queue / Safe runs / Padding
+  preview pills, current page highlighted), matching the
+  Safe runs command nav. Frozen demo rewrites the links to
+  the static files.
+- Queue feature cards are an even two-column grid (one column
+  narrow) with consistent spacing into the summary cards,
+  instead of content-sized cards ragged against them.
+- Smart stills card sets expectations: up to 12 stills per
+  file by default regardless of duration, full-resolution
+  JPGs roughly 0.3–1.1 MB each at 1080p (up to ~13 MB per
+  movie), 4K several MB each, `--width`/`--quality` to shrink.
+- The no-state-DB banner now gives the exact create steps
+  (scan, then `video-state import`).
+
 ## v2.9.6 — 2026-12-07: pasted quoted paths + form error banner
 
 - Dashboard path fields accept a path pasted with its CLI

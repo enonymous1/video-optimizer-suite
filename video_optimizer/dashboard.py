@@ -116,6 +116,10 @@ input,select,button{background:var(--input-bg);color:var(--fg);border:1px solid 
 .theme-menu-list button:hover{background:var(--pre-bg)}
 .theme-check{margin-left:auto;visibility:hidden}
 .theme-menu-list button[aria-checked="true"] .theme-check{visibility:visible}
+/* Top navigation, same on every page. */
+.top-nav{display:flex;gap:.5rem;flex-wrap:wrap;margin:1rem 0}
+.top-nav a{border:1px solid var(--border);border-radius:999px;padding:.35rem .8rem;text-decoration:none;color:var(--fg);background:var(--card)}
+.top-nav a[aria-current="page"]{background:var(--link);color:var(--bg);border-color:var(--link);font-weight:600}
 </style>"""
 
 # Pre-paint: runs in <head> before anything renders, so a saved
@@ -197,28 +201,46 @@ try{apply(localStorage.getItem(KEY)||'auto');}catch(e){apply('auto');}
 })();
 </script>"""
 
+
+def _nav_html(active: str = "") -> str:
+    """Top navigation shared by every dashboard page."""
+    links = [("queue", "/", "Queue"),
+             ("runs", "/runs", "Safe runs"),
+             ("padding", "/runs#run-padding-preview", "Padding preview")]
+    items = "".join(
+        f'<a href="{href}"'
+        + (' aria-current="page"' if key == active else "")
+        + f'>{label}</a>'
+        for key, href, label in links)
+    return f'<nav class="top-nav" aria-label="Dashboard">{items}</nav>'
+
+
 BASE_TEMPLATE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HEVC Pipeline Queue</title>
+<title>Video Optimizer Suite — Queue</title>
 <script src="https://unpkg.com/htmx.org@1.9.12"></script>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>
 body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}
 table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid var(--border);padding:.4rem;text-align:left}
 .cards{display:flex;gap:1rem;flex-wrap:wrap}.card{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:.8rem 1rem}
+.features-grid{display:grid;grid-template-columns:1fr;gap:1rem;margin:1rem 0}
+@media (min-width:760px){.features-grid{grid-template-columns:1fr 1fr}}
+.summary-wrap{margin:0 0 1rem}
 form{margin:1rem 0}input,select{padding:.3rem}
 </style></head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">HEVC Pipeline Queue</h1>""" + THEME_PICKER_HTML + """</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Video Optimizer Suite</h1>""" + THEME_PICKER_HTML + """</div>
+{{ nav_html|safe }}
 {% if demo %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — sample data, read-only. This is not your library: run without <code>--demo</code> to see your own state DB.</p>{% endif %}
 {% if db_notice %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>No state DB yet</b> — {{ db_notice|e }} The queue below is empty until then, but <a href="/runs">Safe runs</a> (scan, stills, padding preview) work without it.</p>{% endif %}
-<div class="cards" id="features">
+<div class="cards features-grid" id="features">
 <div class="card"><b>Scan one file or a batch</b><br><code>video-scan --file Movie.mkv</code> or <code>--files-from batch.txt</code> — no whole-directory scan needed (v2.5.0).</div>
-<div class="card"><b>Smart stills</b><br><code>video-stills --smart</code> keeps scene changes only; <code>--dedup</code> drops near-duplicates (v2.6.0).</div>
+<div class="card"><b>Smart stills</b><br><code>video-stills --smart</code> keeps scene changes only; <code>--dedup</code> drops near-duplicates (v2.6.0). Expect up to <b>12 stills</b> per file by default (scene changes thinned to 5s apart, then capped — a static/short file yields fewer, duration alone does not add more). Stills are full-resolution JPGs: roughly 0.3–1.1 MB each at 1080p, so up to ~13 MB per movie; 4K frames run several MB each — add <code>--width 1280</code> or <code>--quality 5</code> to shrink them.</div>
 <div class="card"><b>Trailing padding check + preview</b><br><code>video-scan --padding-check</code> finds long black / silent runs after the credits (v2.8.0); <code>video-padding-trim</code> previews the proposed cut with stills/clip before any trim (v2.9.0) — trigger and review it from <a href="/runs#run-padding-preview">Safe runs</a> (v2.9.3).</div>
 <div class="card"><b>Run from here</b><br><a href="/runs">Safe runs</a> — scan, stills, and a convert dry-run. Loopback-only, never a real encode or replace.</div>
 </div>
-<div id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
+<div class="summary-wrap" id="summary" hx-get="/api/summary-html" hx-trigger="every 30s" hx-swap="innerHTML">
 {{ summary_html|safe }}</div>
 <form method="get">
   <input name="q" value="{{ q }}" placeholder="Search filename/path">
@@ -257,7 +279,7 @@ DETAIL_TEMPLATE = """
 <!doctype html><html><head><meta charset="utf-8"><title>File detail</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto}</style>
-</head><body><div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/">← Queue</a></p>""" + THEME_PICKER_HTML + """</div><h1>{{ row.filename or row.path }}</h1>
+</head><body><div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/">← Queue</a></p>""" + THEME_PICKER_HTML + """</div>{{ nav_html|safe }}<h1>{{ row.filename or row.path }}</h1>
 <pre>{{ row|tojson(indent=2) }}</pre><h2>Attempts</h2><ul>
 {% for a in attempts %}<li>{{ a.finished_at }} — <b>{{ a.status }}</b> {{ a.detail or '' }}</li>{% else %}<li>No attempts yet.</li>{% endfor %}</ul>
 """ + THEME_PICKER_SCRIPT + """
@@ -269,7 +291,7 @@ DETAIL_TEMPLATE = """
 RUNS_TEMPLATE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Safe runs — HEVC Pipeline</title>
+<title>Safe runs — Video Optimizer Suite</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>
 body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
@@ -291,6 +313,7 @@ form.run-form button{justify-self:start;margin-top:0}
 }
 </style></head><body>
 <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/">← Queue</a></p>""" + THEME_PICKER_HTML + """</div>
+{{ nav_html|safe }}
 <h1>Safe runs</h1>
 <p>Start the safe scripts from here. Loopback-only, and never a
 real encode, swap, or replace — those stay CLI-only. Pick a
@@ -412,11 +435,12 @@ fromHash();})();
 ERROR_TEMPLATE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>HEVC Pipeline</title>
+<title>Video Optimizer Suite</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}</style>
 </head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">HEVC Pipeline</h1>""" + THEME_PICKER_HTML + """</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Video Optimizer Suite</h1>""" + THEME_PICKER_HTML + """</div>
+{{ nav_html|safe }}
 <p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem">{{ message|e }}</p>
 <p><a href="/">Queue</a> · <a href="/runs">Safe runs</a> (scan, stills, padding preview — these work without the state DB)</p>
 """ + THEME_PICKER_SCRIPT + """
@@ -426,7 +450,7 @@ ERROR_TEMPLATE = """
 REVIEW_TEMPLATE = """
 <!doctype html><html lang="en"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Padding preview review — HEVC Pipeline</title>
+<title>Padding preview review — Video Optimizer Suite</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>
 body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
@@ -439,6 +463,7 @@ pre{background:var(--pre-bg);padding:1rem;overflow:auto}
 video{max-width:100%;border:1px solid var(--border);border-radius:6px}
 </style></head><body>
 <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/runs">← Safe runs</a></p>""" + THEME_PICKER_HTML + """</div>
+{{ nav_html|safe }}
 <h1>Padding preview review</h1>
 <p><b>{{ run.id }}</b> — <b>{{ run.status }}</b>{% if run.exit_code is not none %} (exit {{ run.exit_code }}){% endif %}<br>
 <code>{{ ' '.join(run.argv)|e }}</code></p>
@@ -1043,9 +1068,12 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
 
     def _missing_db_notice() -> str:
         return (f"no initialized state DB at "
-                f"{app.config['DB_PATH']} yet (run the pipeline or "
-                f"point --db at your existing state.db; "
-                f"--demo shows sample data).")
+                f"{app.config['DB_PATH']} yet. Create it from a "
+                f"scan report: video-scan --dir <library> "
+                f"--out-dir reports, then video-state import "
+                f"--report reports/video_optimization_report.json "
+                f"--db {app.config['DB_PATH']} — or point --db at "
+                f"your existing state.db; --demo shows sample data.")
 
     @app.errorhandler(sqlite3.OperationalError)
     def _db_error(exc: Exception) -> tuple[str, int]:
@@ -1060,7 +1088,8 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
         else:
             message = f"Database error: {exc}"
         return render_template_string(
-            ERROR_TEMPLATE, message=message), 503
+            ERROR_TEMPLATE, message=message,
+            nav_html=_nav_html()), 503
 
     @app.get("/")
     def index() -> str:
@@ -1099,7 +1128,8 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
             source_kinds=source_kinds,
             status=status, candidate=candidate,
             source_kind=source_kind, q=q,
-            demo=app.config["DEMO"], db_notice=db_notice)
+            demo=app.config["DEMO"], db_notice=db_notice,
+            nav_html=_nav_html("queue"))
 
     @app.get("/api/summary")
     def api_summary() -> object:
@@ -1163,7 +1193,8 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
                 "SELECT * FROM attempts WHERE path = ?"
                 " ORDER BY id DESC LIMIT 50", (path,))]
             return render_template_string(DETAIL_TEMPLATE, row=dict(row),
-                                          attempts=attempts)
+                                          attempts=attempts,
+                                          nav_html=_nav_html("queue"))
         finally:
             conn.close()
 
@@ -1176,7 +1207,8 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
         return render_template_string(
             RUNS_TEMPLATE, runs=_runs_snapshot(),
             demo=app.config["DEMO"],
-            error=request.args.get("error", ""))
+            error=request.args.get("error", ""),
+            nav_html=_nav_html("runs"))
 
     def _run_post(builder) -> tuple[object, int]:
         """Shared POST handler: guards, allowlisted argv, start, redirect.
@@ -1284,7 +1316,7 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
                 proposal_md = None
         return render_template_string(
             REVIEW_TEMPLATE, run=record, manifest=manifest,
-            proposal_md=proposal_md)
+            proposal_md=proposal_md, nav_html=_nav_html("padding"))
 
     @app.get("/runs/<run_id>/preview-file/<name>")
     def padding_preview_file(run_id: str, name: str):
@@ -1311,7 +1343,7 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
 
 
 def main() -> int:
-    ap = argparse.ArgumentParser(description="HEVC pipeline dashboard.")
+    ap = argparse.ArgumentParser(description="Video Optimizer Suite dashboard.")
     ap.add_argument("--db", type=Path, default=None,
                     help="state DB to show (default: state.db)")
     ap.add_argument("--demo", action="store_true",

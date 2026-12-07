@@ -165,6 +165,16 @@ def main() -> int:
               and "No state DB yet" in body
               and "Database is busy" not in body
               and "Safe runs" in body, f"{resp.status_code}")
+        check("landing page is Video Optimizer Suite with top nav",
+              "Video Optimizer Suite" in body
+              and "HEVC Pipeline Queue" not in body
+              and 'class="top-nav"' in body
+              and 'href="/runs#run-padding-preview"' in body)
+        check("DB banner gives the create steps",
+              "video-state import" in body
+              and "video_optimization_report.json" in body)
+        check("smart stills card sets count/size expectations",
+              "12 stills" in body and "MB" in body)
         check("missing DB is not created by viewing the dashboard",
               not missing.exists())
         check("missing DB api queue/summary are empty, not 503",
