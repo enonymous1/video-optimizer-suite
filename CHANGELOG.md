@@ -1,5 +1,33 @@
 # Changelog
 
+## v2.9.1 — 2026-12-07: prerequisite doctor (video-doctor)
+
+- New `video-doctor` (`video_optimizer/doctor.py`): checks
+  Python 3.10+, ffmpeg/ffprobe on PATH (with versions),
+  `libx265` (required for CPU encodes — an LGPL build fails
+  with the fix), NVENC/QSV encoders and the
+  blackdetect/silencedetect padding filters (warnings), and
+  optional Flask/tqdm/exiftool (warnings). Every failure prints
+  the exact fix; exit 1 when a required prerequisite is
+  missing, 0 otherwise.
+- The case that prompted it: WinGet had installed
+  BtbN.FFmpeg.GPL, so `winget install` said "already installed,
+  no upgrade", yet `where.exe ffmpeg` found nothing — the
+  binaries were under
+  `%LOCALAPPDATA%\Microsoft\WinGet\Packages\...` and their
+  folder never reached PATH. On Windows the doctor searches
+  that tree, names the real install folder, and
+  `video-doctor --fix-path` adds it to the user PATH
+  (registry, idempotent, value type preserved). PATH is never
+  modified without the flag; a reopened terminal is required
+  before other tools see it.
+- `video-padding-trim`'s ffmpeg-missing error now points at
+  `video-doctor` instead of dead-ending.
+- README: Prerequisites and Troubleshooting cover the doctor
+  and the WinGet PATH trap. New `tests/test_doctor.py`
+  (16 checks, all probes faked); padding-trim suite now
+  23 checks. CI runs twelve suites.
+
 ## v2.9.0 — 2026-12-07: padding preview + proposed trim
 
 - New `video-padding-trim` (`video_optimizer/padding_trim.py`):

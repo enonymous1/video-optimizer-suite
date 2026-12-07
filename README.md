@@ -64,6 +64,14 @@ is touched.
   check — there is no bundled ffmpeg. Stock Ubuntu ffmpeg has the
   `ssim` filter but no `libvmaf`; the perceptual sample therefore
   uses SSIM on stock builds (advisory only, never a gate).
+  Run `video-doctor` to verify all of this at once — it checks
+  Python, ffmpeg/ffprobe, `libx265`, the padding-check filters,
+  and the optional pieces, and prints the exact fix for anything
+  missing. On Windows it also finds a WinGet-installed ffmpeg
+  whose folder never made it onto PATH, and
+  `video-doctor --fix-path` adds that folder to the user PATH
+  (nothing is changed without the flag; reopen the terminal
+  after).
 - **Disk space:** encodes are written *in addition to* the
   originals, and a swap keeps `.bak` backups of every original.
   Budget roughly: originals + converted tree + backups, until you
@@ -301,12 +309,13 @@ All code lives in the `video_optimizer/` package; the root holds only packaging,
 | `video_optimizer/common.py` | Shared helpers (byte/duration formatting, console logging, atomic JSON writes) imported by the scanner, converter, and swap script, so the copies cannot drift again. |
 | `video_optimizer/pipeline.py` | End-to-end driver with a PID lockfile. |
 | `video_optimizer/padding_trim.py` | Padding preview + proposed trim (`video-padding-trim`, v2.9.0) — preview stills/clip around the proposed cut, `proposal.md` with exact commands, `--dry-run` writes nothing, `--apply-trim` writes a new stream-copied file only; the original is never modified. |
+| `video_optimizer/doctor.py` | Prerequisite check + repair (`video-doctor`, v2.9.1) — Python, ffmpeg/ffprobe on PATH, `libx265`, padding-check filters, optional Flask/tqdm/exiftool, each with the exact fix. On Windows finds a WinGet-installed ffmpeg that never reached PATH; `--fix-path` adds its folder to the user PATH (registry, idempotent, never without the flag). |
 | `video_optimizer/dashboard.py` | Flask + Jinja2 dashboard (app factory, HTMX summary polling). Queue view is read-only for the library; the Safe runs page (`/runs`) can start scans, stills, a convert dry-run, and a padding preview only — loopback-only, disabled in `--demo`, allowlisted flags. No real encode, swap, replace, or trim-apply button, on purpose. |
 | `video_optimizer/stills.py` | Still grabber — single / batch / original-vs-converted side-by-side, with count / interval / timestamps / percents, accurate or fast seek, and a manifest per run. Since v2.6.0 also `--smart` (scene changes) and `--dedup` (drop near-duplicates), thinned by `--min-gap` and capped by `--max-stills`. |
 | `video_optimizer/crf_test.py` | CRF ladder on a short clip — reference clip + encodes at each CRF + size/bitrate table + rough full-file projection + stills compare per CRF. Projections are scene-dependent: order of magnitude only. |
 | `video_optimizer/dvd_ingest.py` | DVD ingest — VIDEO_TS discovery, VTS grouping, IFO headers, one report row per title set, menu preview frames. `--replace` is refused for DVD jobs (the original is a directory). |
 | `video_optimizer/camcorder_ingest.py` | Camcorder ingest — `.mod` / `.tod` / `.m2t` plus camcorder formats the scanner misses, with metadata sidecars and field-order deinterlace. HandBrakeCLI is not used. |
-| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_stills_smart.py` (smart / dedup stills), `test_dashboard.py` (skips when Flask is missing), `test_dashboard_runs.py` (safe run actions, skips when Flask is missing), `test_freeze.py` (frozen demo, skips when Flask is missing), `test_padding_check.py` (black/silence padding check), `test_padding_trim.py` (preview + proposed trim). |
+| `tests/` | Test suites, stdlib only, no pytest needed: `test_smoke.py` (end-to-end), `test_dvd_ingest.py`, `test_camcorder_ingest.py`, `test_swap_originals.py`, `test_scan_files.py` (single-file / batch scans), `test_stills_smart.py` (smart / dedup stills), `test_dashboard.py` (skips when Flask is missing), `test_dashboard_runs.py` (safe run actions, skips when Flask is missing), `test_freeze.py` (frozen demo, skips when Flask is missing), `test_padding_check.py` (black/silence padding check), `test_padding_trim.py` (preview + proposed trim), `test_doctor.py` (prerequisite check). |
 | `pyproject.toml` | Packaging: setuptools build, `video_optimizer` package, and the console-script entry points (`video-scan`, `hevc-convert`, …). |
 | `Dockerfile`, `docker-compose.yml`, `.dockerignore` | Container build and example compose setup. |
 | `CHANGELOG.md` | Version history. |
@@ -326,12 +335,13 @@ python tests/test_dashboard_runs.py   # skips without Flask
 python tests/test_freeze.py      # skips without Flask
 python tests/test_padding_check.py
 python tests/test_padding_trim.py
+python tests/test_doctor.py
 ```
 
 The suites use synthetic files and CPU x265 only. NVENC/QSV are
 preflight-checked, not encode-tested, because the test box has no
 GPU — hardware encodes are a post-push, on-hardware gate. CI
-(`.github/workflows/ci.yml`) runs compile + all eleven suites on
+(`.github/workflows/ci.yml`) runs compile + all twelve suites on
 Ubuntu/Windows, Python 3.10–3.12, after `pip install -e .`.
 
 ### Adding a feature without copying probe helpers
@@ -623,6 +633,7 @@ output only after a verified publish, never after a failure.
 
 | Symptom | Cause and fix |
 |---|---|
+| `ERROR: ffmpeg/ffprobe not found on PATH` | ffmpeg is not installed, or (Windows/WinGet) installed under `%LOCALAPPDATA%\Microsoft\WinGet\Packages` without its folder reaching PATH — `winget install` then misleadingly says "already installed". Run `video-doctor`: it names the real install folder and the fix, and `video-doctor --fix-path` adds that folder to the user PATH (reopen the terminal after). If ffmpeg is truly absent: `winget install --id BtbN.FFmpeg.GPL -e` (GPL build — LGPL has no `libx265`), then reopen the terminal. |
 | `ERROR: Report not found` (exit 2) | Bare filename resolved from the current directory only. Pass the full path the scanner wrote, e.g. `reports/video_optimization_report.json`, or `cd` to its folder first. No empty `state.db` is created on this failure. |
 | Converter re-run with `--replace` does nothing (0 files) | Expected: `--skip-done` skips every row already marked `converted`. Use `swap-originals` for already-converted files; do not add `--no-skip-done` unless you intend to re-encode everything. |
 | `--replace --purge-backup` alone purges nothing | Same trap: with no files selected, no backup is purged. Purge happens inside a real replace run, or delete `.bak` files by hand after verifying. |

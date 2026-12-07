@@ -213,6 +213,16 @@ def main() -> int:
 
         check("missing file exits 2",
               trim_main(["--file", str(root / "nope.mp4")]) == 2)
+        no_path_env = dict(os.environ, PATH=str(root / "empty-path"))
+        (root / "empty-path").mkdir(exist_ok=True)
+        proc = subprocess.run(
+            [sys.executable, "-m", "video_optimizer.padding_trim",
+             "--file", str(padded)],
+            capture_output=True, text=True, env=no_path_env,
+            cwd=str(_ROOT), check=False)
+        check("ffmpeg missing exits 2 and points at video-doctor",
+              proc.returncode == 2 and "video-doctor" in proc.stderr,
+              f"rc={proc.returncode} err={proc.stderr[:200]}")
         check("bad keep-seconds exits 2",
               trim_main(["--file", str(padded),
                          "--keep-seconds", "999"]) == 2)

@@ -368,7 +368,10 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
 
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
-        print("ERROR: ffmpeg/ffprobe not found on PATH.",
+        print("ERROR: ffmpeg/ffprobe not found on PATH.\n"
+              "Run video-doctor to check prerequisites (on Windows "
+              "it finds a WinGet-installed ffmpeg that never made "
+              "it onto PATH, and --fix-path repairs that).",
               file=sys.stderr)
         return 2
     if not args.file.is_file():
