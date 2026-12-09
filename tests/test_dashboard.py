@@ -118,6 +118,10 @@ def main() -> int:
         check("queue and runs share one content width",
               "max-width:1100px" in body and "max-width:1100px" in runs
               and "max-width:900px" not in runs)
+        check("wordmark same size on queue and runs",
+              body.count("font-size:1.5rem") == 1
+              and runs.count("font-size:1.5rem") == 1
+              and "<h1>Queue</h1>" in body)
         check("vendored assets are served",
               client.get("/static/htmx.min.js").status_code == 200
               and client.get(

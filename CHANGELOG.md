@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.11.1 — 2026-12-09: one wordmark size
+
+- The suite name was a large H1 on Queue/error pages and
+  small bold text on Safe runs/detail/review, so it changed
+  size between tabs. One shared 1.5rem wordmark everywhere;
+  Queue gained its own H1 like Safe runs.
+
 ## v2.11.0 — 2026-12-09: track-savings columns
 
 - Scan report gains `NonEnglish_Audio_Tracks`,

@@ -233,8 +233,9 @@ table{border-collapse:collapse;width:100%}th,td{border-bottom:1px solid var(--bo
 .summary-wrap{margin:0 0 1rem}
 form{margin:1rem 0}input,select{padding:.3rem}
 </style></head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Video Optimizer Suite</h1>""" + THEME_PICKER_HTML + """</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0;font-size:1.5rem"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>
 {{ nav_html|safe }}
+<h1>Queue</h1>
 {% if demo %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>Demo mode</b> — sample data, read-only. This is not your library: run without <code>--demo</code> to see your own state DB.</p>{% endif %}
 {% if db_notice %}<p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem"><b>No state DB yet</b> — {{ db_notice|e }} The queue below is empty until then, but <a href="/runs">Safe runs</a> (scan, stills, padding preview) work without it.</p>{% endif %}
 <div class="cards features-grid" id="features">
@@ -317,7 +318,7 @@ DETAIL_TEMPLATE = """
 <!doctype html><html><head><meta charset="utf-8"><title>File detail</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto}</style>
-</head><body><div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>{{ nav_html|safe }}<h1>{{ row.filename or row.path }}</h1>
+</head><body><div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0;font-size:1.5rem"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>{{ nav_html|safe }}<h1>{{ row.filename or row.path }}</h1>
 <pre>{{ row|tojson(indent=2) }}</pre><h2>Attempts</h2><ul>
 {% for a in attempts %}<li>{{ a.finished_at }} — <b>{{ a.status }}</b> {{ a.detail or '' }}</li>{% else %}<li>No attempts yet.</li>{% endfor %}</ul>
 """ + THEME_PICKER_SCRIPT + """
@@ -351,7 +352,7 @@ form.run-form label:has(textarea),form.run-form label:has(input[type="checkbox"]
 form.run-form button{justify-self:start;margin-top:0}
 }
 </style></head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0;font-size:1.5rem"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>
 {{ nav_html|safe }}
 <h1>Safe runs</h1>
 <p>Start the safe scripts from here. Loopback-only, and never a
@@ -494,7 +495,7 @@ ERROR_TEMPLATE = """
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}</style>
 </head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Video Optimizer Suite</h1>""" + THEME_PICKER_HTML + """</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0;font-size:1.5rem"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>
 {{ nav_html|safe }}
 <p style="background:var(--banner-bg);border:1px solid var(--banner-border);border-radius:8px;padding:.6rem 1rem">{{ message|e }}</p>
 <p><a href="/">Queue</a> · <a href="/runs">Safe runs</a> (scan, stills, padding preview — these work without the state DB)</p>
@@ -517,7 +518,7 @@ pre{background:var(--pre-bg);padding:1rem;overflow:auto}
 .stills figcaption{color:var(--muted);font-size:.9em}
 video{max-width:100%;border:1px solid var(--border);border-radius:6px}
 </style></head><body>
-<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>
+<div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0;font-size:1.5rem"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>
 {{ nav_html|safe }}
 <h1>Padding preview review</h1>
 <p><b>{{ run.id }}</b> — <b>{{ run.status }}</b>{% if run.exit_code is not none %} (exit {{ run.exit_code }}){% endif %}<br>
