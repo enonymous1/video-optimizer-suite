@@ -1706,9 +1706,13 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     if not shutil.which("ffprobe"):
-        print("ERROR: ffprobe not found on PATH. Install ffmpeg first:",
+        print("ERROR: ffprobe not found on PATH.", file=sys.stderr)
+        print("  If ffmpeg is installed but off PATH (the WinGet "
+              "portable-package trap), run:  video-doctor --fix-path",
               file=sys.stderr)
-        print("  Windows:  winget install Gyan.FFmpeg  (or choco install ffmpeg)",
+        print("  then reopen the terminal. If it is not installed:",
+              file=sys.stderr)
+        print("  Windows:  winget install --id BtbN.FFmpeg.GPL -e",
               file=sys.stderr)
         print("  macOS:    brew install ffmpeg", file=sys.stderr)
         print("  Linux:    sudo apt install ffmpeg", file=sys.stderr)

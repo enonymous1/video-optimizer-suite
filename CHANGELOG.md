@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.9.9 — 2026-12-08: scanner ffprobe error points at video-doctor
+
+- `video-scan` with ffprobe off PATH now leads with
+  `video-doctor --fix-path` (the installed-but-off-PATH WinGet
+  case) before the install commands, matching
+  `video-padding-trim`. The old hint sent people to reinstall
+  an ffmpeg they already had.
+
 ## v2.9.8 — 2026-12-07: queue charts, live run polling, vendored assets
 
 Incremental front-end upgrade (Alpine/Pico evaluated and

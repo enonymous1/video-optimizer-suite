@@ -166,6 +166,21 @@ def main() -> int:
         check("read_files_list reports missing list file",
               err is not None and "nope.txt" in err, str(err))
 
+        # 9. ffprobe off PATH: error points at video-doctor
+        # (installed-but-off-PATH) before install commands.
+        import os
+        import subprocess
+        env = dict(os.environ, PATH=str(root))
+        proc = subprocess.run(
+            [sys.executable, "-m",
+             "video_optimizer.video_optimizer_scan",
+             "--dir", str(root), "--out-dir", str(reports)],
+            capture_output=True, text=True, env=env, check=False)
+        check("ffprobe-missing error points at video-doctor",
+              proc.returncode == 2
+              and "video-doctor --fix-path" in proc.stderr,
+              proc.stderr[:200])
+
     print(f"\n{len(failures)} failure(s)" if failures else "\nAll scan-files checks passed.")
     return 1 if failures else 0
 
