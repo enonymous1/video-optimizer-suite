@@ -1,5 +1,18 @@
 # Changelog
 
+## v2.11.0 — 2026-12-09: track-savings columns
+
+- Scan report gains `NonEnglish_Audio_Tracks`,
+  `NonEnglish_Audio_Savings_MB`,
+  `NonEnglish_Subtitle_Savings_MB`, and `Subtitle_Est_MB`
+  (all embedded subtitles — the sidecar question), with
+  summary totals. Only known non-English tracks count as
+  removable; untagged/undetermined never do. Sizes from
+  NUMBER_OF_BYTES tag, else bit_rate x duration, else a
+  packet-size sum (demux only) when a removable track is
+  otherwise unmeasurable; still unknown rather than guessed
+  when none of those work.
+
 ## v2.10.2 — 2026-12-09: one content width
 
 - Queue was 1100px while Safe runs/detail/review/error were

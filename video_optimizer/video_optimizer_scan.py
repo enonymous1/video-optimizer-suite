@@ -130,6 +130,8 @@ CSV_COLUMNS = [
     "Audio_Codecs", "Audio_Channels", "Audio_Bitrate_Mbps",
     "Audio_Stream_Count", "Audio_Languages",
     "Subtitle_Stream_Count", "Subtitle_Codecs", "Subtitle_Languages",
+    "NonEnglish_Audio_Tracks", "NonEnglish_Audio_Savings_MB",
+    "Subtitle_Est_MB", "NonEnglish_Subtitle_Savings_MB",
     "Overall_Bitrate_Mbps",
     "Optimization_Candidate", "Candidate_Reason",
     "Bloat_Flags",
@@ -276,6 +278,93 @@ def _stream_language(stream: dict) -> str:
     """
     tags = stream.get("tags") or {}
     return str(tags.get("language") or "?").strip() or "?"
+
+
+_ENGLISH_LANGS = {"eng", "en", "english"}
+
+
+def _packet_stream_sizes(path: Path) -> dict[int, int]:
+    """Per-stream byte totals from packet headers (demux only,
+    no decode). Fallback when neither NUMBER_OF_BYTES nor
+    bit_rate is reported -- common for AAC/text subs in MKV.
+    Reads the whole file, so callers use it only when a
+    savings figure would otherwise be unknown."""
+    proc = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries",
+         "packet=stream_index,size", "-of", "csv=p=0", str(path)],
+        capture_output=True, text=True, timeout=900, check=False)
+    sizes: dict[int, int] = {}
+    if proc.returncode != 0:
+        return sizes
+    for line in proc.stdout.splitlines():
+        parts = line.strip().split(",")
+        if len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit():
+            idx = int(parts[0])
+            sizes[idx] = sizes.get(idx, 0) + int(parts[1])
+    return sizes
+
+
+def _stream_est_mb(stream: dict, duration_s: float | None,
+                   packet_sizes: dict[int, int] | None = None
+                   ) -> float | None:
+    """Estimated stream size in MB, or None when unknowable.
+
+    Prefers the muxer's NUMBER_OF_BYTES tag (Matroska writes
+    it per stream); falls back to bit_rate x duration. Text
+    subtitles often have neither -- that stays unknown, not
+    a guessed zero.
+    """
+    tags = stream.get("tags") or {}
+    for key in ("NUMBER_OF_BYTES", "number_of_bytes"):
+        try:
+            return round(int(tags[key]) / 1e6, 2)
+        except (KeyError, TypeError, ValueError):
+            pass
+    if packet_sizes and stream.get("index") in packet_sizes:
+        return round(packet_sizes[stream["index"]] / 1e6, 2)
+    try:
+        bit_rate = float(stream.get("bit_rate") or 0)
+    except (TypeError, ValueError):
+        bit_rate = 0
+    if bit_rate > 0 and duration_s:
+        return round(bit_rate * duration_s / 8 / 1e6, 2)
+    return None
+
+
+def track_savings(streams: list[dict],
+                  duration_s: float | None,
+                  packet_sizes: dict[int, int] | None = None) -> dict:
+    """What keeping only English tracks would save, in MB.
+
+    Only tracks with a known non-English language count --
+    untagged/undetermined tracks might be the English one,
+    so they are never counted as removable. A savings figure
+    is None (unknown) when a removable track's size cannot
+    be estimated; 0.0 means checked, nothing removable.
+    Subtitle_Est_MB is all embedded subtitles (the sidecar
+    question: what removing even English would save).
+    """
+    def total(selected: list[dict]) -> float | None:
+        if not selected:
+            return 0.0
+        sizes = [_stream_est_mb(s, duration_s, packet_sizes)
+                 for s in selected]
+        if any(s is None for s in sizes):
+            return None
+        return round(sum(sizes), 2)
+
+    def non_english(kind: str) -> list[dict]:
+        return [s for s in streams if s.get("codec_type") == kind
+                and _stream_language(s).lower() not in _ENGLISH_LANGS
+                and _stream_language(s) not in ("?", "und", "")]
+    audio = non_english("audio")
+    subs_all = [s for s in streams if s.get("codec_type") == "subtitle"]
+    return {
+        "NonEnglish_Audio_Tracks": len(audio),
+        "NonEnglish_Audio_Savings_MB": total(audio),
+        "Subtitle_Est_MB": total(subs_all),
+        "NonEnglish_Subtitle_Savings_MB": total(non_english("subtitle")),
+    }
 
 
 def _stream_title(stream: dict) -> str | None:
@@ -872,6 +961,18 @@ def extract_row(path: Path, crop_opts: dict | None = None,
     else:
         row["Subtitle_Codecs"] = None
         row["Subtitle_Languages"] = None
+    savings = track_savings(streams, dur)
+    if (savings["NonEnglish_Audio_Savings_MB"] is None
+            or savings["NonEnglish_Subtitle_Savings_MB"] is None):
+        # A removable track is unmeasurable from tags/bitrate;
+        # sum packet sizes (demux only) rather than report
+        # unknown for the column that matters.
+        try:
+            savings = track_savings(streams, dur,
+                                    _packet_stream_sizes(path))
+        except Exception:  # noqa: BLE001 - keep unknown verdict
+            pass
+    row.update(savings)
 
     # ---- cropdetect (opt-in only) --------------------------------------
     # Off by default: this decodes frames, unlike the ffprobe-only
@@ -1427,6 +1528,20 @@ def write_summary_report(rows: list[dict], out_dir: Path, stem: str,
                                   key=lambda kv: -kv[1])))
     multi_audio = [r for r in ok if (r.get("Audio_Stream_Count") or 0) > 1]
     L.append(f"- Files with 2+ audio tracks: {len(multi_audio)}")
+    for label, col in (
+            ("Keeping only English audio saves (est.)",
+             "NonEnglish_Audio_Savings_MB"),
+            ("Keeping only English subtitles saves (est.)",
+             "NonEnglish_Subtitle_Savings_MB"),
+            ("All embedded subtitles total (est.)", "Subtitle_Est_MB")):
+        known = [r[col] for r in ok if r.get(col) is not None]
+        unknown = len(ok) - len(known)
+        if known:
+            L.append(f"- {label}: {sum(known):.1f} MB across "
+                     f"{len(known)} file(s)"
+                     + (f"; unknown for {unknown} file(s) "
+                        "(no stream size/bitrate reported)"
+                        if unknown else ""))
 
     # Bloat flags: counted by base flag (before the ":" parameter, so
     # e.g. high-sample-rate:96000Hz and :192000Hz count together).
