@@ -1,5 +1,20 @@
 # Changelog
 
+## v2.10.0 — 2026-12-08: duplicate checker (video-dupes)
+
+- New `video-dupes --dir <show>` (or `--report <scan.json>`):
+  finds the same episode under different names/encodes via
+  exact SHA-256 copies and sampled frame fingerprints (8x8
+  average hash at five points; re-encodes match, different
+  episodes of the same show do not, despite near-identical
+  durations). Same-SxxEyy files whose content differs are
+  flagged as episode conflicts (mislabel/different cut), not
+  grouped as duplicates.
+- Report (`duplicates_report.md` + `.json`): groups with a
+  keep recommendation (resolution, bitrate, audio channels,
+  subtitles) and reclaimable size. Deletes nothing, ever.
+- Safe runs gained a Duplicates tab/form.
+
 ## v2.9.9 — 2026-12-08: scanner ffprobe error points at video-doctor
 
 - `video-scan` with ffprobe off PATH now leads with

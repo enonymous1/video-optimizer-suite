@@ -365,6 +365,7 @@ the history below.</p>
 <a href="#run-convert" data-run-tab="run-convert">Convert preview</a>
 <a href="#run-stills" data-run-tab="run-stills">Stills</a>
 <a href="#run-padding-preview" data-run-tab="run-padding-preview">Padding preview</a>
+<a href="#run-duplicates" data-run-tab="run-duplicates">Duplicates</a>
 <a href="#run-history">Run history</a>
 </nav>
 <section id="run-scan"><div class="card"><h2>Scan</h2>
@@ -440,6 +441,15 @@ applying the trim is a CLI decision (<code>--apply-trim</code>).</p>
 <p>When it finishes, use <b>Review preview</b> in the run
 history below to see the proposal, stills, and clip here —
 no need to dig through the output folder.</p></div></section>
+<section id="run-duplicates"><div class="card"><h2>Duplicate checker</h2>
+<p>Finds the same episode under different names or encodes:
+exact copies, sampled frame fingerprints, and same-SxxEyy
+conflicts. Writes a report with a keep recommendation —
+deletes nothing.</p>
+<form class="run-form" method="post" action="/api/run/duplicates">
+<label>Directory <input name="dir" placeholder="I:\\data\\media\\tv\\American Dad! (2005)"></label>
+<label>Report output directory <input name="out_dir" value="reports/duplicates" required></label>
+<button>Run duplicate check</button></form></div></section>
 <h2 id="run-history">Run history</h2>
 <div id="run-history-wrap" hx-get="/api/runs-html" hx-trigger="every 3s"
 hx-vals="js:{sig:document.getElementById('run-history-inner').dataset.sig}"
@@ -908,6 +918,19 @@ def _build_stills_argv(form) -> tuple[list[str] | None, str | None]:
     return argv, _reject_forbidden(argv)
 
 
+def _build_duplicates_argv(form) -> tuple[list[str] | None, str | None]:
+    err = _validate_path(form.get("dir") or "", must_exist=True)
+    if err:
+        return None, err
+    out_dir = (form.get("out_dir") or "").strip()
+    err = _validate_path(out_dir)
+    if err:
+        return None, err
+    return [sys.executable, "-m", "video_optimizer.dupes",
+            "--dir", form["dir"].strip(),
+            "--out-dir", out_dir], None
+
+
 def _build_padding_preview_argv(form) -> tuple[list[str] | None, str | None]:
     """Allowlisted video-padding-trim PREVIEW argv from the run form.
 
@@ -1355,6 +1378,10 @@ def create_app(db_path: Path, demo: bool = False) -> Flask:
     def run_padding_preview() -> tuple[object, int]:
         return _run_post(
             lambda form, _db: _build_padding_preview_argv(form))
+
+    @app.post("/api/run/duplicates")
+    def run_duplicates() -> tuple[object, int]:
+        return _run_post(lambda form, _db: _build_duplicates_argv(form))
 
     @app.get("/api/runs")
     def api_runs() -> object:

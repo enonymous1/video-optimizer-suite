@@ -251,6 +251,15 @@ def main() -> int:
         check("unchanged poll is a 204 no-swap",
               client.get(f"/api/runs-html?sig={sig}").status_code == 204
               and client.get("/api/runs-html?sig=stale").status_code == 200)
+        resp = client.post("/api/run/duplicates",
+                           data={"dir": str(root),
+                                 "out_dir": str(root / "dupes")},
+                           headers=json_hdr)
+        rec = _wait_done(client, resp.get_json()["id"])
+        check("duplicates run completes via dashboard",
+              rec["status"] == "done"
+              and (root / "dupes" / "duplicates_report.md").is_file(),
+              str(rec.get("output", ""))[:200])
         check("error banner shows on the runs page",
               "Run not started" in banner and "not found" in banner)
 
