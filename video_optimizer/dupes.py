@@ -144,12 +144,21 @@ def _sha256(path: Path) -> str:
     return digest.hexdigest()
 
 
+_CODEC_RANK = {"av1": 3, "hevc": 3, "vp9": 3, "h264": 2,
+               "mpeg4": 1, "mpeg2video": 1}
+
+
 def _keep_score(info: dict) -> tuple:
-    """Higher is the copy to keep."""
+    """Higher is the copy to keep.
+
+    Codec efficiency outranks raw bitrate: an HEVC copy at
+    1.2 Mbps is not worse than the H.264 copy at 3.1 Mbps it
+    replaced, and keeping by size alone would pick the H.264.
+    """
     return (info["width"] * info["height"],
-            info["size_bytes"] / max(info["duration_s"], 1),
-            info["audio_channels"], info["subtitle_tracks"],
-            info["size_bytes"])
+            _CODEC_RANK.get(info["video_codec"].lower(), 0),
+            info["subtitle_tracks"], info["audio_channels"],
+            info["size_bytes"] / max(info["duration_s"], 1))
 
 
 def find_duplicates(infos: list[dict]) -> dict:

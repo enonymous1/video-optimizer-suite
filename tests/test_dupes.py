@@ -10,6 +10,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from video_optimizer.dupes import (
+    _keep_score,
     average_hash,
     fingerprint_distance,
     main,
@@ -45,6 +46,12 @@ def main_test():
     check("average hash stable",
           average_hash(bytes([255] * 32 + [0] * 32))
           == average_hash(bytes([200] * 32 + [10] * 32)))
+    hevc = {"width": 1920, "height": 1080, "video_codec": "hevc",
+            "size_bytes": 219_000_000, "duration_s": 1270,
+            "audio_channels": 6, "subtitle_tracks": 1}
+    h264 = dict(hevc, video_codec="h264", size_bytes=551_000_000)
+    check("keep pick prefers HEVC over bigger H.264",
+          _keep_score(hevc) > _keep_score(h264))
     check("fingerprint distance identical",
           fingerprint_distance([1, 2], [1, 2]) == 0.0)
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.10.1 — 2026-12-08: dupes keep-pick codec rank
+
+- Keep recommendation now ranks codec efficiency above raw
+  bitrate, so an HEVC copy beats the larger H.264 copy it
+  replaced (found in Justin's American Dad S15 duplicates
+  before he ran the checker).
+
 ## v2.10.0 — 2026-12-08: duplicate checker (video-dupes)
 
 - New `video-dupes --dir <show>` (or `--report <scan.json>`):
