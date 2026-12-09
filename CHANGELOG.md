@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.11.2 — 2026-12-09: subtitle total packet fallback
+
+- English-only subtitle tracks with no size/bitrate left
+  Subtitle_Est_MB unknown (22 files in Justin's American
+  Dad re-scan); the packet-size fallback now covers that
+  case too, not just removable-track savings.
+
 ## v2.11.1 — 2026-12-09: one wordmark size
 
 - The suite name was a large H1 on Queue/error pages and

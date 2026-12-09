@@ -963,7 +963,9 @@ def extract_row(path: Path, crop_opts: dict | None = None,
         row["Subtitle_Languages"] = None
     savings = track_savings(streams, dur)
     if (savings["NonEnglish_Audio_Savings_MB"] is None
-            or savings["NonEnglish_Subtitle_Savings_MB"] is None):
+            or savings["NonEnglish_Subtitle_Savings_MB"] is None
+            or (savings["Subtitle_Est_MB"] is None
+                and subtitle_streams)):
         # A removable track is unmeasurable from tags/bitrate;
         # sum packet sizes (demux only) rather than report
         # unknown for the column that matters.
