@@ -316,7 +316,7 @@ SUMMARY_TEMPLATE = """
 DETAIL_TEMPLATE = """
 <!doctype html><html><head><meta charset="utf-8"><title>File detail</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
-<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto}</style>
+<style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto}</style>
 </head><body><div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><p style="margin:0"><a href="/" style="color:var(--fg);text-decoration:none"><b>Video Optimizer Suite</b></a></p>""" + THEME_PICKER_HTML + """</div>{{ nav_html|safe }}<h1>{{ row.filename or row.path }}</h1>
 <pre>{{ row|tojson(indent=2) }}</pre><h2>Attempts</h2><ul>
 {% for a in attempts %}<li>{{ a.finished_at }} — <b>{{ a.status }}</b> {{ a.detail or '' }}</li>{% else %}<li>No attempts yet.</li>{% endfor %}</ul>
@@ -333,7 +333,7 @@ RUNS_TEMPLATE = """
 <script src="/static/htmx.min.js"></script>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>
-body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
+body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}
 .card{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:1rem;margin:1rem 0}
 label{display:block;margin:.5rem 0 .2rem}input,select,textarea{padding:.3rem;width:100%;box-sizing:border-box}
 button{padding:.4rem 1rem;margin-top:.5rem}pre{background:var(--pre-bg);padding:1rem;overflow:auto;max-height:320px}
@@ -492,7 +492,7 @@ ERROR_TEMPLATE = """
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Video Optimizer Suite</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
-<style>body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}</style>
+<style>body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}</style>
 </head><body>
 <div style="display:flex;justify-content:space-between;align-items:center;gap:1rem;flex-wrap:wrap"><h1 style="margin:0">Video Optimizer Suite</h1>""" + THEME_PICKER_HTML + """</div>
 {{ nav_html|safe }}
@@ -508,7 +508,7 @@ REVIEW_TEMPLATE = """
 <title>Padding preview review — Video Optimizer Suite</title>
 """ + THEME_INIT_SCRIPT + THEME_CSS + """
 <style>
-body{font-family:system-ui,sans-serif;max-width:900px;margin:2rem auto;padding:0 1rem}
+body{font-family:system-ui,sans-serif;max-width:1100px;margin:2rem auto;padding:0 1rem}
 .card{border:1px solid var(--border);background:var(--card);border-radius:8px;padding:1rem;margin:1rem 0}
 pre{background:var(--pre-bg);padding:1rem;overflow:auto}
 .stills{display:flex;gap:1rem;flex-wrap:wrap}

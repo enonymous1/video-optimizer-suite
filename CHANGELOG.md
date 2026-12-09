@@ -1,5 +1,11 @@
 # Changelog
 
+## v2.10.2 — 2026-12-09: one content width
+
+- Queue was 1100px while Safe runs/detail/review/error were
+  900px, so navigating visibly changed the margins. All
+  pages now share the queue's 1100px content width.
+
 ## v2.10.1 — 2026-12-08: dupes keep-pick codec rank
 
 - Keep recommendation now ranks codec efficiency above raw
