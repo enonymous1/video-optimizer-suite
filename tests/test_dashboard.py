@@ -116,7 +116,7 @@ def main() -> int:
               and "unpkg.com" not in body)
         runs = client.get("/runs").get_data(as_text=True)
         check("queue and runs share one content width",
-              "max-width:1100px" in html and "max-width:1100px" in runs
+              "max-width:1100px" in body and "max-width:1100px" in runs
               and "max-width:900px" not in runs)
         check("vendored assets are served",
               client.get("/static/htmx.min.js").status_code == 200
