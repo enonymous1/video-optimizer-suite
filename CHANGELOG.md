@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.12.0 — 2026-12-10: video-ingest-check
+
+- New `video-ingest-check --dir <staging> --library <root>`
+  (repeatable) vets new files before they join the library:
+  probe scan with cropdetect, duplicate check against
+  same-episode library files (filename-matched first, so
+  the whole library is never probed), canonical-naming
+  check. Per-file BLOCK / REVIEW / OK verdicts in
+  `ingest_report.md/.json`; exit 1 on any BLOCK.
+  Read-only.
+
 ## v2.11.3 — 2026-12-09: dupes survives locked files
 
 - A same-size file that cannot be opened for hashing

@@ -57,4 +57,5 @@ jobs:
           python tests/test_padding_trim.py
           python tests/test_doctor.py
           python tests/test_dupes.py
+          python tests/test_ingest_check.py
           python tests/test_track_savings.py
