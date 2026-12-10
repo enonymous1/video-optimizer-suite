@@ -1,5 +1,17 @@
 # Changelog
 
+## v2.13.0 — 2026-12-10: audio-track review in ingest-check
+
+- `video-ingest-check` now classifies every audio track
+  KEEP / REMOVE / REVIEW with a reason: known non-English
+  and duplicate English mixes are removal candidates,
+  commentary/descriptive tracks are content and kept,
+  untagged tracks are review-never-remove, lossless is
+  review (keep if the playback chain uses it), and a
+  non-English/commentary default track is flagged.
+  Per-track table in the report; >=100 MB removable
+  audio promotes OK to REVIEW.
+
 ## v2.12.0 — 2026-12-10: video-ingest-check
 
 - New `video-ingest-check --dir <staging> --library <root>`

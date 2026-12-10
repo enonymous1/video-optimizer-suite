@@ -9,7 +9,12 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from video_optimizer.ingest_check import main, naming_ok, verdict_for
+from video_optimizer.ingest_check import (
+    classify_audio_tracks,
+    main,
+    naming_ok,
+    verdict_for,
+)
 
 failures = []
 
@@ -53,6 +58,42 @@ def main_test():
     nosub = dict(clean, Subtitle_Stream_Count=0)
     check("no subtitles reviews",
           verdict_for(nosub, [])[0] == "REVIEW")
+
+    def stream(idx, lang, channels=6, title=None, default=0,
+               codec="ac3"):
+        tags = {"language": lang}
+        if title:
+            tags["title"] = title
+        return {"index": idx, "codec_type": "audio",
+                "codec_name": codec, "channels": channels,
+                "tags": tags, "disposition": {"default": default},
+                "bit_rate": "640000"}
+
+    tracks = classify_audio_tracks([
+        stream(1, "eng", 6, default=1),
+        stream(2, "eng", 2),
+        stream(3, "spa", 6),
+        stream(4, "eng", 2, title="Director Commentary"),
+        stream(5, "und", 2),
+    ], 3600)
+    by_idx = {t["index"]: t for t in tracks}
+    check("primary English kept",
+          by_idx[1]["suggestion"] == "KEEP")
+    check("duplicate English mix remove",
+          by_idx[2]["suggestion"] == "REMOVE")
+    check("non-English remove",
+          by_idx[3]["suggestion"] == "REMOVE")
+    check("commentary kept as content",
+          by_idx[4]["suggestion"] == "KEEP")
+    check("untagged review not remove",
+          by_idx[5]["suggestion"] == "REVIEW")
+    tracks = classify_audio_tracks([
+        stream(1, "spa", 6, default=1),
+        stream(2, "eng", 6),
+    ], 3600)
+    check("wrong default flagged",
+          tracks[0]["suggestion"] == "REVIEW"
+          and "default" in tracks[0]["reason"])
 
     if not shutil.which("ffmpeg"):
         print("SKIP integration: ffmpeg not on PATH")

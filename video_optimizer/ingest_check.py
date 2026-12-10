@@ -34,7 +34,13 @@ from pathlib import Path
 
 from video_optimizer import dupes
 from video_optimizer.video_optimizer_scan import (
+    _ENGLISH_LANGS,
+    _is_lossless_audio,
+    _stream_est_mb,
+    _stream_language,
+    _stream_title,
     find_video_files,
+    probe_file,
     scan_directory,
 )
 
@@ -99,6 +105,87 @@ def _dupe_map(staging: list[Path], library: list[Path],
             if member in staging_set:
                 out[member] = [m for m in members if m != member]
     return out
+
+
+_COMMENTARY_WORDS = ("commentary", "descriptive", "audio description",
+                     "director")
+
+
+def classify_audio_tracks(streams: list[dict],
+                          duration_s: float | None) -> list[dict]:
+    """Per-track keep/remove/review suggestion with reason.
+
+    Rules: known non-English -> remove candidate; untagged ->
+    review (might be the English track, never auto-remove);
+    commentary/descriptive -> keep (content, not a duplicate);
+    duplicate English mixes -> keep the widest, rest remove
+    candidates; lossless -> review (keep if the playback chain
+    uses it); a non-English/commentary default while a plain
+    English track exists -> review (wrong default).
+    """
+    audio = [s for s in streams if s.get("codec_type") == "audio"]
+    tracks = []
+    for s in audio:
+        lang = _stream_language(s).lower()
+        title = _stream_title(s) or ""
+        tracks.append({
+            "index": s.get("index"), "codec": s.get("codec_name"),
+            "channels": s.get("channels"), "language": lang,
+            "title": title or None,
+            "est_mb": _stream_est_mb(s, duration_s),
+            "default": bool((s.get("disposition") or {}).get("default")),
+            "commentary": any(w in title.lower()
+                              for w in _COMMENTARY_WORDS),
+            "lossless": _is_lossless_audio(s),
+            "suggestion": "KEEP", "reason": "primary track",
+        })
+    plain_english = [t for t in tracks
+                     if t["language"] in _ENGLISH_LANGS
+                     and not t["commentary"]]
+    if plain_english:
+        best = max(plain_english,
+                   key=lambda t: (t["channels"] or 0,
+                                  t["est_mb"] or 0))
+        for t in plain_english:
+            if t is not best:
+                t["suggestion"] = "REMOVE"
+                t["reason"] = ("duplicate English mix (keeping "
+                               f"{best['channels']}ch track "
+                               f"#{best['index']})")
+    for t in tracks:
+        if t["commentary"]:
+            t["suggestion"] = "KEEP"
+            t["reason"] = "commentary/descriptive (content)"
+        elif t["language"] not in _ENGLISH_LANGS:
+            if t["language"] in ("?", "und", ""):
+                t["suggestion"] = "REVIEW"
+                t["reason"] = "untagged language (verify before removing)"
+            else:
+                t["suggestion"] = "REMOVE"
+                t["reason"] = f"non-English ({t['language']})"
+        elif t["lossless"] and t["suggestion"] == "KEEP":
+            t["suggestion"] = "REVIEW"
+            t["reason"] = "lossless (keep if playback chain uses it)"
+        if (t["default"] and plain_english
+                and (t["commentary"]
+                     or t["language"] not in _ENGLISH_LANGS)):
+            t["suggestion"] = "REVIEW"
+            t["reason"] = "default track is not plain English"
+    return tracks
+
+
+def audio_review(path: Path) -> list[dict]:
+    """Classify a file's audio tracks; [] when unprobeable."""
+    try:
+        info = probe_file(path)
+    except RuntimeError:
+        return []
+    fmt = info.get("format", {}) or {}
+    try:
+        duration = float(fmt["duration"])
+    except (KeyError, TypeError, ValueError):
+        duration = None
+    return classify_audio_tracks(info.get("streams", []) or [], duration)
 
 
 def verdict_for(row: dict, dupes_of: list[str]) -> tuple[str, list[str]]:
@@ -186,8 +273,20 @@ def main(argv: list[str] | None = None) -> int:
                     dupes_of = value
                     break
         verdict, reasons = verdict_for(row, dupes_of)
+        tracks = audio_review(Path(path)) if not row.get("Error") else []
+        remove_mb = sum(t["est_mb"] or 0 for t in tracks
+                        if t["suggestion"] == "REMOVE")
+        if verdict == "OK" and (
+                remove_mb >= _TRACK_BLOAT_MB
+                or any(t["suggestion"] == "REVIEW"
+                       and "default" in t["reason"] for t in tracks)):
+            verdict = "REVIEW"
+            if remove_mb >= _TRACK_BLOAT_MB:
+                reasons.append(
+                    f"removable audio tracks ~{remove_mb:.0f} MB "
+                    "(see audio review)")
         results.append({"path": path, "verdict": verdict,
-                        "reasons": reasons})
+                        "reasons": reasons, "audio_tracks": tracks})
 
     counts = {v: sum(1 for r in results if r["verdict"] == v)
               for v in ("BLOCK", "REVIEW", "OK")}
@@ -206,6 +305,19 @@ def main(argv: list[str] | None = None) -> int:
         for r in group:
             lines.append(f"- `{r['path']}`")
             lines += [f"  - {reason}" for reason in r["reasons"]]
+            tracks = r.get("audio_tracks") or []
+            if len(tracks) > 1 or any(
+                    t["suggestion"] != "KEEP" for t in tracks):
+                lines.append("  - audio review:")
+                for t in tracks:
+                    size = (f"~{t['est_mb']:.0f} MB"
+                            if t["est_mb"] is not None else "size ?")
+                    lines.append(
+                        f"    - #{t['index']} {t['codec']} "
+                        f"{t['channels']}ch {t['language']} {size}"
+                        f"{' [default]' if t['default'] else ''}"
+                        f"{' ' + repr(t['title']) if t['title'] else ''}"
+                        f": **{t['suggestion']}** ({t['reason']})")
         lines.append("")
     md_path = out_dir / "ingest_report.md"
     md_path.write_text("\n".join(lines), encoding="utf-8")
