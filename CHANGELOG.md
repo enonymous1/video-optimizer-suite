@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.13.2 — 2026-12-10: ingest-check --no-dupes
+
+- `--no-dupes` skips duplicate checking entirely
+  (staging-internal and library); scan, naming, and
+  audio review still run. Omitting `--library` alone
+  still checks duplicates within staging.
+
 ## v2.13.1 — 2026-12-10: ingest-check show matching
 
 - Duplicate candidates were matched by episode id alone,

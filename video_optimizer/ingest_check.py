@@ -256,6 +256,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--threads", type=int, default=4)
     ap.add_argument("--no-cropdetect", action="store_true",
                     help="skip baked-in-bars sampling")
+    ap.add_argument("--no-dupes", action="store_true",
+                    help="skip duplicate checking entirely "
+                         "(staging-internal and library)")
     args = ap.parse_args(argv)
 
     if not shutil.which("ffmpeg") or not shutil.which("ffprobe"):
@@ -285,11 +288,15 @@ def main(argv: list[str] | None = None) -> int:
     rows, _errors = scan_directory(
         staging_root, args.threads, 0, crop_opts=crop_opts)
 
-    library = _library_candidates(staging, library_roots)
-    if library:
-        print(f"Duplicate-checking against {len(library)} "
-              "same-episode library file(s) ...", flush=True)
-    dupe_map = _dupe_map(staging, library, args.threads)
+    if args.no_dupes:
+        dupe_map = {}
+    else:
+        library = _library_candidates(staging, library_roots)
+        if library:
+            print(f"Duplicate-checking against {len(library)} "
+                  "same-show same-episode library file(s) ...",
+                  flush=True)
+        dupe_map = _dupe_map(staging, library, args.threads)
 
     results = []
     for row in rows:
