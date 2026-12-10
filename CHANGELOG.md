@@ -1,5 +1,13 @@
 # Changelog
 
+## v2.13.1 — 2026-12-10: ingest-check show matching
+
+- Duplicate candidates were matched by episode id alone,
+  so a Season 02 batch matched 865 library files (every
+  show's S02Exx). Candidates now must also share the
+  show-name words from the filename (scene and canonical
+  names normalize to the same key).
+
 ## v2.13.0 — 2026-12-10: audio-track review in ingest-check
 
 - `video-ingest-check` now classifies every audio track

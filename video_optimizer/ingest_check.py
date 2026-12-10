@@ -57,21 +57,51 @@ def naming_ok(name: str) -> bool:
     return bool(_CANONICAL_MOVIE.search(name))
 
 
+def show_key(name: str) -> frozenset:
+    """Normalized show-name words from a filename.
+
+    Everything before the episode id, minus year and scene tags:
+    "Avatar.The.Last.Airbender.S02E03.2160p..." and "Avatar - The
+    Last Airbender (2024) - S02E03 - ..." both yield
+    {avatar, the, last, airbender}.
+    """
+    stem = Path(name).stem
+    match = re.search(r"[Ss][0-9]{1,2}[Ee][0-9]{1,3}|[0-9]{1,2}x[0-9]{2}",
+                      stem)
+    if match:
+        stem = stem[:match.start()]
+    stem = re.sub(r"\([0-9]{4}\)", " ", stem)
+    words = re.findall(r"[a-z0-9]+", stem.lower())
+    return frozenset(w for w in words if w not in ("the", "a", "an"))
+
+
+def _same_show(a: frozenset, b: frozenset) -> bool:
+    if not a or not b:
+        return False
+    return len(a & b) / max(len(a), len(b)) >= 0.5
+
+
 def _library_candidates(staging: list[Path],
                         library_roots: list[Path]) -> list[Path]:
-    """Library files sharing an episode id with a staging file.
+    """Library files sharing show + episode id with a staging file.
 
+    Episode id alone matches every show's S02E01 (865 files on a
+    real library); show-name words narrow it to the actual show.
     Filename-only matching: walking names is cheap even on a big
     library; probing/fingerprinting is reserved for candidates.
     """
-    wanted = {dupes.parse_episode_id(p.name) for p in staging}
-    wanted.discard(None)
+    wanted = {(dupes.parse_episode_id(p.name), show_key(p.name))
+              for p in staging}
+    wanted = {(ep, key) for ep, key in wanted if ep}
     if not wanted:
         return []
     out = []
     for root in library_roots:
         for path in find_video_files(root, 0):
-            if dupes.parse_episode_id(path.name) in wanted:
+            ep = dupes.parse_episode_id(path.name)
+            if ep and any(ep == w_ep and _same_show(show_key(path.name),
+                                                    w_key)
+                          for w_ep, w_key in wanted):
                 out.append(path)
     return out
 

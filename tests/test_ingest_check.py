@@ -13,6 +13,7 @@ from video_optimizer.ingest_check import (
     classify_audio_tracks,
     main,
     naming_ok,
+    show_key,
     verdict_for,
 )
 
@@ -58,6 +59,14 @@ def main_test():
     nosub = dict(clean, Subtitle_Stream_Count=0)
     check("no subtitles reviews",
           verdict_for(nosub, [])[0] == "REVIEW")
+
+    check("show key scene vs canonical",
+          show_key("Avatar.The.Last.Airbender.S02E03.2160p.WEB.mkv")
+          == show_key("Avatar - The Last Airbender (2024) - "
+                      "S02E03 - Title.mkv"))
+    check("show key differs by show",
+          show_key("Scorpion (2014) - S02E03 - Title.mkv")
+          != show_key("Avatar (2024) - S02E03 - Title.mkv"))
 
     def stream(idx, lang, channels=6, title=None, default=0,
                codec="ac3"):
