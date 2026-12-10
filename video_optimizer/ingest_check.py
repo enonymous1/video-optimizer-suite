@@ -196,8 +196,8 @@ def main(argv: list[str] | None = None) -> int:
     lines = ["# Ingest check", "",
              f"- Staging: `{staging_root}` ({len(results)} files)",
              f"- Library: {', '.join(str(r) for r in library_roots) or 'none'}",
-             f"- BLOCK {counts['BLOCK']} / REVIEW {counts['REVIEW']} "
-             f"/ OK {counts['OK']}", ""]
+             (f"- BLOCK {counts['BLOCK']} / REVIEW {counts['REVIEW']} "
+              f"/ OK {counts['OK']}"), ""]
     for verdict in ("BLOCK", "REVIEW", "OK"):
         group = [r for r in results if r["verdict"] == verdict]
         if not group:
