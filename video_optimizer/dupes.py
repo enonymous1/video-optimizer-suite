@@ -348,7 +348,12 @@ def main(argv: list[str] | None = None) -> int:
     for same in by_size.values():
         if len(same) > 1:
             for info in same:
-                info["sha256"] = _sha256(Path(info["path"]))
+                try:
+                    info["sha256"] = _sha256(Path(info["path"]))
+                except OSError as exc:
+                    # Locked/unreadable file (e.g. Plex holding it):
+                    # skip exact-hash for it, fingerprint still applies.
+                    print(f"warning: cannot hash {info['path']}: {exc}")
 
     result = find_duplicates(infos)
     md_path = write_report(result, Path(args.out_dir), source)

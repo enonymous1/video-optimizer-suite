@@ -1,5 +1,12 @@
 # Changelog
 
+## v2.11.3 — 2026-12-09: dupes survives locked files
+
+- A same-size file that cannot be opened for hashing
+  (PermissionError, e.g. held by Plex) crashed the whole
+  duplicate check. It now warns, skips exact-hash for
+  that file, and still fingerprint-matches it.
+
 ## v2.11.2 — 2026-12-09: subtitle total packet fallback
 
 - English-only subtitle tracks with no size/bitrate left
