@@ -209,8 +209,14 @@ def main(argv: list[str] | None = None) -> int:
         out = args.out_dir / f"crf{crf}.mkv"
         print(f"\nEncoding CRF {crf} (preset {args.preset}) ...")
         try:
+            # Explicit maps, not "-map 0": embedded cover art is a
+            # second video stream (mjpeg), and -c:v libx265 applied
+            # to it fails the whole encode ("Invalid argument").
+            # Attachments (ASS fonts) ride along via 0:t?.
             elapsed = run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y",
-                           "-i", str(ref), "-map", "0",
+                           "-i", str(ref),
+                           "-map", "0:v:0", "-map", "0:a?",
+                           "-map", "0:s?", "-map", "0:t?",
                            "-c:v", "libx265", "-preset", args.preset,
                            "-crf", str(crf), "-pix_fmt", "yuv420p",
                            "-c:a", "copy", "-c:s", "copy", str(out)],

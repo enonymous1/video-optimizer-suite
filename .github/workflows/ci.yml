@@ -59,3 +59,4 @@ jobs:
           python tests/test_dupes.py
           python tests/test_ingest_check.py
           python tests/test_track_savings.py
+          python tests/test_cover_art.py

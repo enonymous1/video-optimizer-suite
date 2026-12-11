@@ -716,8 +716,14 @@ def convert_one(row: dict, args: argparse.Namespace,
     else:
         camcorder_vf = _camcorder_filter(row, args) if is_camcorder else None
         log["Camcorder_Filter"] = camcorder_vf
+        # Explicit maps, not "-map 0": embedded cover art is a
+        # second video stream (mjpeg) and -c:v libx265 applied to
+        # it fails the whole encode. Attachments (ASS fonts) ride
+        # along via 0:t?; attempt 2's -sn still drops mapped subs.
         base = (ffmpeg_head
-                + ["-i", str(src), "-map", "0"]
+                + ["-i", str(src),
+                   "-map", "0:v:0", "-map", "0:a?",
+                   "-map", "0:s?", "-map", "0:t?"]
                 + (["-vf", camcorder_vf] if camcorder_vf else [])
                 + v_args + ["-c:a", "copy"])
     if final.suffix.lower() in (".mp4", ".mov"):

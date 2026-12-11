@@ -1,5 +1,16 @@
 # Changelog
 
+## v2.13.3 — 2026-12-11: cover-art encode fix
+
+- `crf-test` and `hevc-convert` failed instantly
+  ("Invalid argument") on files with embedded cover art:
+  cover.jpg is a second video stream (mjpeg) and the old
+  `-map 0` applied libx265 to it too. Encodes now map
+  `0:v:0` / `0:a?` / `0:s?` / `0:t?` explicitly — cover
+  art dropped, ASS font attachments kept. Found on
+  Jujutsu Kaisen (EMBER/TTGA release); regression test
+  with synthetic cover art + font attachment.
+
 ## v2.13.2 — 2026-12-10: ingest-check --no-dupes
 
 - `--no-dupes` skips duplicate checking entirely
